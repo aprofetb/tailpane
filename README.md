@@ -18,21 +18,20 @@ A fast log tail viewer for Windows 11.
 - Picture in picture (pane header button, tab menu, Ctrl+Shift+P): a small window that stays on top
   of every app, to keep an eye on one log while you work elsewhere. Details below.
 - Keep the main window on top of other apps: title bar pin (Ctrl+Shift+A).
-- Save the grid under a name (Layout menu). A saved layout holds the arrangement and its tabs, and can
-  be set to open at startup.
+- Workspaces: named sets of tabs and grids (e.g. Test and Prod), saved automatically, each in its own
+  window side by side, with an optional colour to tell the windows apart. Details below.
 - Remote logs over SSH: host profiles (password or key file, secrets in Windows Credential Manager),
   command snippets with `{placeholders}`, host-key check, automatic reconnect.
 - Local command tabs (output of any command, e.g. `kubectl logs -f`).
 - Light, Dark and Dim (soft dark) themes, follow-system, and extra themes as JSON files.
 - Theme editor (Settings › Themes): start from any theme, change colours with a live preview, save.
-- Import/Export (Settings › Import / Export): one `.tailpane` file with settings, hosts, layouts,
+- Import/Export (Settings › Import / Export): one `.tailpane` file with settings, hosts, workspaces,
   host keys and themes; SSH passwords optionally included, encrypted with an export password.
 - Find, include/exclude filter, highlight rules, go to line, clear view.
 - Text selection like an editor: drag selects characters, Alt+drag a rectangle, the line-number
   gutter selects whole lines, double-click a word, triple-click a line.
 - Per pane: wrap long lines, text zoom (+/-), horizontal scrollbar, and a menu to open a file, a
   remote log or a command directly into that pane (or show another tab there).
-- Profiles (e.g. Test and Prod), each with its own tabs, grid and settings, running side by side.
 - Session info per pane (the (i) button): file path and size, or SSH host, user, auth method, snippet,
   parameters and the exact command run (and the reconnect variant), with copy buttons.
 
@@ -41,20 +40,30 @@ A fast log tail viewer for Windows 11.
 `target\release\tailpane.exe` — a single file, nothing to install. Open files with Ctrl+O, by dropping
 them on the window, from an empty pane's buttons, or with `tailpane.exe file1.log file2.log`.
 
-## Profiles
+## Workspaces
 
-A profile has its own tabs, grid and settings; SSH hosts, trusted host keys, saved layouts and themes
-are shared. Data from before profiles existed is the `Default` profile.
+A workspace is a set of tabs and a grid, with its floating copies and PiP windows. Everything you
+change is saved automatically. Each open workspace has its own window, so e.g. Test and Prod can run
+side by side. Settings, SSH hosts, trusted host keys and themes are shared by all workspaces.
 
-- Starting Tailpane with no window open opens the last used profile, or the one chosen in
-  Settings › Behaviour › Startup profile.
-- Starting it while a window is open shows a picker: choose a profile (an open one is brought to the
-  front) or create a new empty one. "+" menu › Open another profile… does the same.
-- `tailpane.exe --profile Prod [files…]` opens that profile directly (creating it if needed); if it is
-  already open, the files are handed to that window.
-- The title bar shows the profile name (except for Default).
-- Settings › Profiles lists all profiles: open or switch to one, create, duplicate (settings and
-  tabs), rename, delete, and choose the startup profile. Open profiles cannot be renamed or deleted.
+- The workspace name in the title bar opens its menu: switch to another workspace in this window
+  (it opens where this window is), open one in a new window (an open one comes to the front), new,
+  duplicate (tabs, grid, floating copies, PiP windows, colour), rename, colour, manage.
+- A colour tints the title bar of that workspace's window.
+- The Grid menu arranges the panes (2 columns, 2 × 2…); the tabs stay.
+- Starting Tailpane with no window open opens the last used workspace, or the one chosen in
+  Settings › Workspaces › Startup workspace.
+- Starting it while a window is open shows a picker: choose a workspace (an open one is brought to the
+  front) or create a new empty one. "+" menu › Open a workspace in a new window… does the same.
+- `tailpane.exe --workspace Prod [files…]` opens that workspace directly (creating it if needed); if it
+  is already open, the files are handed to that window. `--profile` still works.
+- Settings › Workspaces lists all workspaces: switch here, open in a new window, colour, duplicate,
+  rename, delete, startup workspace. Workspaces open in another window cannot be deleted.
+
+Coming from 0.4 or older: profiles become workspaces (with their tabs, grid, floating copies and PiP
+windows), and saved layouts become workspaces named after the layout. The settings of the profile used
+last become the shared settings; each profile's old settings file is kept as
+`settings-before-0.5.json`, and the old layouts folder as `layouts-before-0.5`.
 
 ## Keyboard
 
@@ -139,15 +148,16 @@ Highlight-rule colours come from the theme palette (`base.red`, `base.yellow`, .
 
 ## Import / Export
 
-Settings › Import / Export writes one `.tailpane` JSON file with any of: settings of all profiles,
-SSH hosts and snippets, saved layouts, trusted host keys, user themes. Ticking "Include SSH passwords"
+Settings › Import / Export writes one `.tailpane` JSON file with any of: settings, SSH hosts and
+snippets, workspaces (with their colours), trusted host keys, user themes. Ticking "Include SSH passwords"
 asks for an export password (8+ characters); the passwords and key passphrases are then encrypted with
 XChaCha20-Poly1305 using a key derived from that password with Argon2id (64 MiB, 3 passes). The rest of
 the file is not encrypted. There is no way to recover the export password.
 
-Import shows what the file contains and lets you pick parts. Settings replace the settings of the same
-profile (missing profiles are created); hosts, snippets, layouts and themes with the same id or name are
-replaced and others added; host keys are added if missing. A wrong password stops the import before
+Import shows what the file contains and lets you pick parts. Settings replace the current settings;
+hosts, snippets and themes with the same id or name are replaced and others added; workspaces are added
+(as "Name (imported)" if the name is taken); host keys are added if missing. Files exported by 0.4 or
+older still import (their saved layouts become workspaces). A wrong password stops the import before
 anything is changed.
 
 ## Theme editor
@@ -159,8 +169,7 @@ Leaving the screen without saving restores the selected theme.
 
 ## tail-bench
 
-`target
-elease	ail-bench.exe` generates test logs and measures the engine:
+`target\release\tail-bench.exe` generates test logs and measures the engine:
 
 | Command | What it does |
 |---|---|
@@ -174,8 +183,8 @@ elease	ail-bench.exe` generates test logs and measures the engine:
 Appearance: theme, tab position, log font, size, line height, line numbers, wrap, tab width, tab list
 width, status bar. Reading: file check interval, background-tab check interval, screen update interval,
 busy-log threshold, default encoding (per tab: right-click › Encoding), whole file or last N MB,
-longest line shown, strip ANSI colour codes, stream buffer size. Behaviour: follow on open, restore
-session, layout at startup, recent files. Highlighting: rules (text or regex, case, colour or `#rrggbb`,
+longest line shown, strip ANSI colour codes, stream buffer size. Behaviour: follow on open, keep the
+window on top, picture-in-picture defaults, recent files. Workspaces: see above. Highlighting: rules (text or regex, case, colour or `#rrggbb`,
 whole line). Remote: hosts and snippets.
 
 ## Files
@@ -184,10 +193,10 @@ Everything lives in `%APPDATA%\Tailpane` (override with the `TAILPANE_HOME` envi
 
 | File | Contents |
 |---|---|
-| `app.json` | Last used and startup profile |
-| `profiles\<name>\settings.json` | Settings of that profile |
-| `profiles\<name>\workspace.json` | Open tabs (with per-tab wrap and zoom), grid and active tab |
-| `layouts\*.json` | Saved layouts (arrangement plus the tabs in it) |
+| `app.json` | Last used and startup workspace |
+| `settings.json` | Settings (shared by all workspaces) |
+| `workspaces\<name>\workspace.json` | Its tabs (with per-tab wrap and zoom), grid, floating copies and PiP windows |
+| `workspaces\<name>\info.json` | Its name and colour |
 | `hosts.json` | SSH host profiles and snippets (no secrets) |
 | `known_hosts` | Trusted SSH host keys |
 | `themes\*.json` | Extra themes |
@@ -224,7 +233,7 @@ scripts/cargo-retry.sh test -p tail-core -p tail-app -p tail-ssh -p tailpane
 | Crate | Purpose |
 |---|---|
 | `crates/tail-core` | Engine, no UI: line index, file following, streams, local commands, search, filters |
-| `crates/tail-app` | Model, no UI: settings, sessions, grid tree and drop logic, layouts, SSH profiles, credentials |
+| `crates/tail-app` | Model, no UI: settings, sessions, grid tree and drop logic, workspaces, SSH host profiles, credentials |
 | `crates/tail-ssh` | SSH command streams (russh): auth, known-hosts, keepalive, reconnect; `examples/test_server.rs` is a local test server |
 | `crates/tailpane` | The GPUI desktop app |
 | `crates/tail-bench` | Workload generator and engine benchmarks |

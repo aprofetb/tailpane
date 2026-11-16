@@ -18,9 +18,11 @@ use serde::{Deserialize, Serialize};
 use crate::layout::SavedLayout;
 use crate::remote::HostsFile;
 use crate::settings::Settings;
+use crate::workspaces;
 
 pub const FORMAT: &str = "tailpane-export";
-pub const VERSION: u32 = 1;
+/// 2: shared settings and workspaces (1: settings per profile, saved layouts).
+pub const VERSION: u32 = 2;
 pub const EXTENSION: &str = "tailpane";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -28,12 +30,17 @@ pub struct Bundle {
     pub format: String,
     pub version: u32,
     pub app_version: String,
-    /// Settings per profile name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profiles: Option<BTreeMap<String, Settings>>,
+    pub settings: Option<Settings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosts: Option<HostsFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<Vec<WorkspaceEntry>>,
+    /// Version 1: settings per profile name (read only).
+    #[serde(default, skip_serializing)]
+    pub profiles: Option<BTreeMap<String, Settings>>,
+    /// Version 1: saved layouts (read only; imported as workspaces).
+    #[serde(default, skip_serializing)]
     pub layouts: Option<Vec<SavedLayout>>,
     /// Contents of the known_hosts file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,6 +51,35 @@ pub struct Bundle {
     /// Encrypted host secrets (host id -> password or passphrase).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<EncryptedSecrets>,
+}
+
+/// One workspace in an export file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceEntry {
+    pub name: String,
+    #[serde(default)]
+    pub accent: Option<String>,
+    pub workspace: crate::Workspace,
+}
+
+impl Bundle {
+    /// Settings in the file: shared settings, or (version 1) those of the
+    /// `Default` profile, else of the first profile.
+    pub fn shared_settings(&self) -> Option<Settings> {
+        self.settings.clone().or_else(|| {
+            let p = self.profiles.as_ref()?;
+            p.get(workspaces::DEFAULT).or_else(|| p.values().next()).cloned()
+        })
+    }
+
+    /// Workspaces in the file (version 1 layouts become workspaces).
+    pub fn all_workspaces(&self) -> Vec<WorkspaceEntry> {
+        let mut v = self.workspaces.clone().unwrap_or_default();
+        for l in self.layouts.iter().flatten() {
+            v.push(WorkspaceEntry { name: l.name.clone(), accent: None, workspace: crate::Workspace::from_saved(l.clone()) });
+        }
+        v
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -62,7 +98,7 @@ pub struct EncryptedSecrets {
 pub struct ExportOptions {
     pub settings: bool,
     pub hosts: bool,
-    pub layouts: bool,
+    pub workspaces: bool,
     pub known_hosts: bool,
     pub themes: bool,
     /// Include SSH secrets, encrypted with this password.
@@ -71,7 +107,7 @@ pub struct ExportOptions {
 
 impl ExportOptions {
     pub fn everything(secrets_password: Option<String>) -> Self {
-        ExportOptions { settings: true, hosts: true, layouts: true, known_hosts: true, themes: true, secrets_password }
+        ExportOptions { settings: true, hosts: true, workspaces: true, known_hosts: true, themes: true, secrets_password }
     }
 }
 
@@ -79,7 +115,7 @@ impl ExportOptions {
 pub struct ImportChoices {
     pub settings: bool,
     pub hosts: bool,
-    pub layouts: bool,
+    pub workspaces: bool,
     pub known_hosts: bool,
     pub themes: bool,
     /// Decrypts and stores SSH secrets when given.
@@ -88,12 +124,13 @@ pub struct ImportChoices {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImportReport {
-    pub profiles: Vec<String>,
+    pub settings: bool,
     pub hosts_added: usize,
     pub hosts_updated: usize,
     pub snippets: usize,
     pub secrets: usize,
-    pub layouts: usize,
+    /// Names the imported workspaces got.
+    pub workspaces: Vec<String>,
     pub known_hosts_added: usize,
     pub themes: usize,
 }
@@ -101,8 +138,8 @@ pub struct ImportReport {
 impl ImportReport {
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
-        if !self.profiles.is_empty() {
-            parts.push(format!("settings for {}", self.profiles.join(", ")));
+        if self.settings {
+            parts.push("settings".into());
         }
         if self.hosts_added + self.hosts_updated > 0 {
             parts.push(format!("{} hosts ({} new)", self.hosts_added + self.hosts_updated, self.hosts_added));
@@ -113,8 +150,8 @@ impl ImportReport {
         if self.secrets > 0 {
             parts.push(format!("{} passwords/passphrases", self.secrets));
         }
-        if self.layouts > 0 {
-            parts.push(format!("{} layouts", self.layouts));
+        if !self.workspaces.is_empty() {
+            parts.push(format!("workspaces {}", self.workspaces.join(", ")));
         }
         if self.known_hosts_added > 0 {
             parts.push(format!("{} host keys", self.known_hosts_added));
@@ -195,22 +232,17 @@ pub fn build(opts: &ExportOptions) -> anyhow::Result<Bundle> {
         format: FORMAT.into(),
         version: VERSION,
         app_version: env!("CARGO_PKG_VERSION").into(),
-        profiles: None,
+        settings: None,
         hosts: None,
+        workspaces: None,
+        profiles: None,
         layouts: None,
         known_hosts: None,
         themes: None,
         secrets: None,
     };
     if opts.settings {
-        let mut m = BTreeMap::new();
-        for p in crate::profiles::list() {
-            let f = crate::paths::profile_dir(&p).join("settings.json");
-            if f.exists() {
-                m.insert(p, crate::store::load_or_default::<Settings>(&f));
-            }
-        }
-        b.profiles = Some(m);
+        b.settings = Some(Settings::load());
     }
     let hosts = HostsFile::load();
     if opts.hosts {
@@ -219,14 +251,27 @@ pub fn build(opts: &ExportOptions) -> anyhow::Result<Bundle> {
     if let Some(pw) = &opts.secrets_password {
         let mut secrets = HashMap::new();
         for h in &hosts.hosts {
-            if let Ok(Some(s)) = crate::credentials::load(&h.credential_target()) {
-                secrets.insert(h.id.clone(), s);
+            // A secret that cannot be read must not silently go missing from a backup.
+            match crate::credentials::load(&h.credential_target()) {
+                Ok(Some(s)) => {
+                    secrets.insert(h.id.clone(), s);
+                }
+                Ok(None) => {}
+                Err(e) => anyhow::bail!("cannot read the saved password of {}: {e}", h.name),
             }
         }
         b.secrets = Some(encrypt_secrets(&secrets, pw)?);
     }
-    if opts.layouts {
-        b.layouts = Some(SavedLayout::list().iter().filter_map(|n| SavedLayout::load(n).ok()).collect());
+    if opts.workspaces {
+        b.workspaces = Some(
+            workspaces::list()
+                .into_iter()
+                .map(|name| {
+                    let workspace = crate::store::load_or_default(&crate::paths::workspace_dir(&name).join("workspace.json"));
+                    WorkspaceEntry { accent: workspaces::accent(&name), name, workspace }
+                })
+                .collect(),
+        );
     }
     if opts.known_hosts {
         b.known_hosts = std::fs::read_to_string(crate::paths::known_hosts_file()).ok();
@@ -269,9 +314,10 @@ pub fn read(path: &Path) -> anyhow::Result<Bundle> {
     Ok(b)
 }
 
-/// Applies the chosen parts. Settings overwrite the profile's settings;
-/// hosts, snippets, layouts and themes with the same id/name are replaced
-/// and others added; host keys are added if missing.
+/// Applies the chosen parts. Settings replace the current settings; hosts,
+/// snippets and themes with the same id/name are replaced and others added;
+/// workspaces are added (as "Name (imported)" if the name is taken); host
+/// keys are added if missing.
 pub fn apply(b: &Bundle, c: &ImportChoices) -> anyhow::Result<ImportReport> {
     let mut r = ImportReport::default();
     // Decrypt first, so a wrong password changes nothing.
@@ -280,17 +326,11 @@ pub fn apply(b: &Bundle, c: &ImportChoices) -> anyhow::Result<ImportReport> {
         _ => None,
     };
     if c.settings
-        && let Some(profiles) = &b.profiles
+        && let Some(mut s) = b.shared_settings()
     {
-        for (name, s) in profiles {
-            if !crate::profiles::exists(name) {
-                crate::profiles::create(name, None)?;
-            }
-            let mut s = s.clone();
-            s.sanitize();
-            crate::store::save(&crate::paths::profile_dir(name).join("settings.json"), &s)?;
-            r.profiles.push(name.clone());
-        }
+        s.sanitize();
+        s.save()?;
+        r.settings = true;
     }
     if c.hosts
         && let Some(h) = &b.hosts
@@ -326,12 +366,14 @@ pub fn apply(b: &Bundle, c: &ImportChoices) -> anyhow::Result<ImportReport> {
             }
         }
     }
-    if c.layouts
-        && let Some(ls) = &b.layouts
-    {
-        for l in ls {
-            l.save()?;
-            r.layouts += 1;
+    if c.workspaces {
+        for e in b.all_workspaces() {
+            let name = workspaces::import_name(&e.name);
+            let mut ws = e.workspace.clone();
+            ws.repair();
+            workspaces::write(&name, &ws)?;
+            workspaces::set_accent(&name, e.accent.clone())?;
+            r.workspaces.push(name);
         }
     }
     if c.known_hosts
@@ -394,9 +436,10 @@ mod tests {
         let file = tempfile::NamedTempFile::with_suffix(".tailpane").unwrap();
         let host_id = format!("bundletest{}", crate::session::new_id());
         crate::with_test_home(|home| {
-            crate::profiles::migrate_legacy();
-            crate::profiles::create("Prod", None).unwrap();
-            crate::store::save(&crate::paths::profile_dir("Prod").join("settings.json"), &Settings { theme: "dark".into(), ..Default::default() }).unwrap();
+            workspaces::migrate();
+            workspaces::create("Prod").unwrap();
+            workspaces::set_accent("Prod", Some("#30a46c".into())).unwrap();
+            Settings { theme: "dark".into(), ..Default::default() }.save().unwrap();
             let mut hf = HostsFile::default();
             let mut h = HostProfile::new("web", "10.0.0.5", "svc");
             h.id = host_id.clone();
@@ -417,18 +460,41 @@ mod tests {
             let wrong = ImportChoices { hosts: true, secrets_password: Some("nope".into()), ..Default::default() };
             assert!(apply(&b, &wrong).is_err());
             assert!(HostsFile::load().hosts.is_empty(), "a wrong password changes nothing");
-            let all = ImportChoices { settings: true, hosts: true, layouts: true, known_hosts: true, themes: true, secrets_password: Some("pw123".into()) };
+            let all = ImportChoices { settings: true, hosts: true, workspaces: true, known_hosts: true, themes: true, secrets_password: Some("pw123".into()) };
             let r = apply(&b, &all).unwrap();
-            assert!(r.profiles.contains(&"Prod".to_string()));
+            assert!(r.settings);
+            assert!(r.workspaces.contains(&"Prod".to_string()));
+            assert_eq!(workspaces::accent("Prod").as_deref(), Some("#30a46c"));
             assert_eq!((r.hosts_added, r.secrets, r.known_hosts_added, r.themes), (1, 1, 1, 1));
             let target = HostsFile::load().host(&host_id).unwrap().credential_target();
             assert_eq!(crate::credentials::load(&target).unwrap().as_deref(), Some("s3cret"));
-            assert!(std::fs::read_to_string(home.join("profiles/Prod/settings.json")).unwrap().contains("dark"));
+            assert!(std::fs::read_to_string(home.join("settings.json")).unwrap().contains("dark"));
             assert!(home.join("themes/mine.json").exists());
             // Importing again adds no duplicate host keys and updates the host.
             let r2 = apply(&b, &all).unwrap();
             assert_eq!((r2.hosts_added, r2.hosts_updated, r2.known_hosts_added), (0, 1, 0));
+            assert!(r2.workspaces.contains(&"Prod (imported)".to_string()), "a taken name is not overwritten");
             crate::credentials::delete(&target).unwrap();
+        });
+    }
+
+    #[test]
+    fn version_1_files_import_profiles_settings_and_layouts() {
+        crate::with_test_home(|home| {
+            let f = home.join("old.tailpane");
+            std::fs::write(
+                &f,
+                r#"{"format":"tailpane-export","version":1,"app_version":"0.4.0",
+                    "profiles":{"Default":{"theme":"dark"},"Prod":{"theme":"light"}},
+                    "layouts":[{"name":"Ops","sessions":[],"layout":{"type":"pane","id":1,"session":null}}]}"#,
+            )
+            .unwrap();
+            let b = read(&f).unwrap();
+            assert_eq!(b.shared_settings().unwrap().theme, "dark", "the Default profile's settings");
+            let r = apply(&b, &ImportChoices { settings: true, workspaces: true, ..Default::default() }).unwrap();
+            assert!(r.settings);
+            assert_eq!(r.workspaces, vec!["Ops".to_string()]);
+            assert!(home.join("workspaces/Ops/workspace.json").exists());
         });
     }
 

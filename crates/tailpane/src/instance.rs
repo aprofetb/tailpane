@@ -1,5 +1,5 @@
-//! One process per profile. A launch for a profile that is already running
-//! hands its file arguments to that process (small files in the profile's
+//! One process per workspace. A launch for a workspace that is already open
+//! hands its file arguments to that process (small files in the workspace's
 //! inbox folder plus a named event) and exits.
 
 use std::path::{Path, PathBuf};
@@ -10,10 +10,10 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Kernel object names for a profile (per Windows user session). They include
-/// a hash of the settings folder, so an instance using another folder
+/// Kernel object names for a workspace (per Windows user session). They
+/// include a hash of the settings folder, so an instance using another folder
 /// (`TAILPANE_HOME`, e.g. a portable copy or a test) never claims or receives
-/// files for a profile of the same name in the normal folder.
+/// files for a workspace of the same name in the normal folder.
 fn names(profile: &str) -> (Vec<u16>, Vec<u16>) {
     let user = std::env::var("USERNAME").unwrap_or_default();
     // Hash the exact (case-insensitive) name: different names must never
@@ -27,10 +27,10 @@ fn names(profile: &str) -> (Vec<u16>, Vec<u16>) {
 }
 
 fn inbox_of(profile: &str) -> PathBuf {
-    paths::profile_dir(profile).join("inbox")
+    paths::workspace_dir(profile).join("inbox")
 }
 
-/// Is a process running this profile?
+/// Is a process showing this workspace?
 #[cfg(windows)]
 pub fn is_running(profile: &str) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -50,10 +50,10 @@ pub fn is_running(_: &str) -> bool {
 }
 
 pub fn any_running() -> bool {
-    tail_app::profiles::list().iter().any(|p| is_running(p))
+    tail_app::workspaces::list().iter().any(|p| is_running(p))
 }
 
-/// Gives `paths` to the running process of `profile` and brings it forward.
+/// Gives `paths` to the process showing `profile` and brings it forward.
 #[cfg(windows)]
 pub fn hand_off(profile: &str, paths_to_open: &[PathBuf]) -> bool {
     use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
@@ -74,7 +74,7 @@ pub fn hand_off(_: &str, _: &[PathBuf]) -> bool {
     false
 }
 
-/// Claims `profile` for this process. Returns the channel on which files
+/// Claims workspace `profile` for this process. Returns the channel on which files
 /// from later launches arrive, or `None` if another process has it.
 #[cfg(windows)]
 pub fn acquire(profile: &str) -> Option<flume::Receiver<Vec<PathBuf>>> {
@@ -119,14 +119,20 @@ pub fn acquire(_: &str) -> Option<flume::Receiver<Vec<PathBuf>>> {
     Some(rx)
 }
 
-/// Starts Tailpane for a specific profile in a new process.
-pub fn launch_profile(name: &str) -> std::io::Result<()> {
+/// Starts Tailpane for a workspace in a new process (in a new window, or at
+/// `bounds`: `x,y,w,h` in logical pixels, prefixed with `max:` if maximized).
+pub fn launch_workspace(name: &str, bounds: Option<&str>) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
-    std::process::Command::new(exe).arg("--profile").arg(name).spawn().map(|_| ())
+    let mut c = std::process::Command::new(exe);
+    c.arg("--workspace").arg(name);
+    if let Some(b) = bounds {
+        c.arg("--bounds").arg(b);
+    }
+    c.spawn().map(|_| ())
 }
 
 /// Starts another Tailpane process; since this one is running, it asks
-/// which profile to open.
+/// which workspace to open.
 pub fn launch_another() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe).spawn();

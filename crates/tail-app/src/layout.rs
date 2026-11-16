@@ -540,54 +540,14 @@ fn normalize_sizes(sizes: &mut [f32]) {
     sizes.iter_mut().for_each(|s| *s /= total);
 }
 
-/// A named grid saved by the user: the arrangement *and* the sessions in it.
+/// A named grid saved by versions before 0.5 (the arrangement and its
+/// sessions). Only read: migration and old export files turn these into
+/// workspaces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedLayout {
     pub name: String,
     pub sessions: Vec<Session>,
     pub layout: LayoutNode,
-}
-
-impl SavedLayout {
-    pub fn path_for(name: &str) -> std::path::PathBuf {
-        crate::paths::layouts_dir().join(format!("{}.json", crate::store::safe_file_stem(name)))
-    }
-
-    pub fn save(&self) -> anyhow::Result<()> {
-        crate::store::save(&Self::path_for(&self.name), self)
-    }
-
-    pub fn load(name: &str) -> anyhow::Result<SavedLayout> {
-        let bytes = std::fs::read(Self::path_for(name))?;
-        let mut l: SavedLayout = serde_json::from_slice(&bytes)?;
-        l.layout.repair(&l.sessions);
-        Ok(l)
-    }
-
-    pub fn delete(name: &str) -> anyhow::Result<()> {
-        std::fs::remove_file(Self::path_for(name))?;
-        Ok(())
-    }
-
-    /// Names of saved layouts, sorted.
-    pub fn list() -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(crate::paths::layouts_dir())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let p = e.path();
-                if p.extension()? != "json" {
-                    return None;
-                }
-                let bytes = std::fs::read(&p).ok()?;
-                let l: SavedLayout = serde_json::from_slice(&bytes).ok()?;
-                Some(l.name)
-            })
-            .collect();
-        v.sort_by_key(|s| s.to_lowercase());
-        v
-    }
 }
 
 #[cfg(test)]

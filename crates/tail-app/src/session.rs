@@ -193,8 +193,6 @@ pub struct Workspace {
     pub sessions: Vec<Session>,
     pub layout: LayoutNode,
     pub active: Option<SessionId>,
-    /// Name of the saved layout this workspace came from, if any.
-    pub layout_name: Option<String>,
     /// Floating copies of tabs over the grid.
     pub floats: Vec<FloatPane>,
     /// Picture-in-picture windows.
@@ -266,13 +264,10 @@ impl Workspace {
         }
     }
 
-    pub fn to_saved(&self, name: &str) -> crate::layout::SavedLayout {
-        crate::layout::SavedLayout { name: name.to_string(), sessions: self.sessions.clone(), layout: self.layout.clone() }
-    }
-
+    /// A workspace made from a layout saved by versions before 0.5.
     pub fn from_saved(l: crate::layout::SavedLayout) -> Workspace {
         let active = l.layout.panes().iter().find_map(|p| p.1.cloned());
-        let mut w = Workspace { sessions: l.sessions, layout: l.layout, active, layout_name: Some(l.name), ..Default::default() };
+        let mut w = Workspace { sessions: l.sessions, layout: l.layout, active, ..Default::default() };
         w.repair();
         w
     }
@@ -284,26 +279,27 @@ mod tests {
     use crate::layout::{DropZone, SavedLayout};
 
     #[test]
-    fn saved_layout_round_trip_keeps_panes_and_sessions() {
-        crate::with_test_home(|_| saved_layout_round_trip_body());
+    fn workspace_round_trip_and_old_saved_layouts() {
+        crate::with_test_home(|_| workspace_round_trip_body());
     }
 
-    fn saved_layout_round_trip_body() {
+    fn workspace_round_trip_body() {
         let mut w = Workspace::default();
         let a = w.add(Session::new(SourceSpec::File { path: "C:\\logs\\a.log".into() }));
         let b = w.add(Session::new(SourceSpec::Ssh { host_id: "h1".into(), snippet_name: Some("tail".into()), template: "tail -F {path}".into(), params: [("path".to_string(), "/var/log/x".to_string())].into() }));
         w.layout.set_session(1, Some(a.clone()));
         w.layout.move_session(&b, 1, DropZone::Right, 2);
-        w.to_saved("My grid: prod").save().unwrap();
-        assert_eq!(SavedLayout::list(), vec!["My grid: prod".to_string()]);
-        let back = Workspace::from_saved(SavedLayout::load("My grid: prod").unwrap());
+        w.save().unwrap();
+        assert_eq!(Workspace::load().layout, w.layout);
+        // A layout saved by an older version becomes a workspace with the same grid.
+        let old = SavedLayout { name: "My grid: prod".into(), sessions: w.sessions.clone(), layout: w.layout.clone() };
+        let back = Workspace::from_saved(serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap());
         assert_eq!(back.sessions, w.sessions);
         assert_eq!(back.layout, w.layout);
         assert_eq!(back.session(&b).unwrap().display_title(|_| Some("prod".into())), "prod: x");
-        w.save().unwrap();
-        assert_eq!(Workspace::load().layout, w.layout);
-        SavedLayout::delete("My grid: prod").unwrap();
-        assert!(SavedLayout::list().is_empty());
+        // Old workspace files with a layout name still load.
+        let with_old_field: Workspace = serde_json::from_str(r#"{"sessions":[],"layout_name":"x"}"#).unwrap();
+        assert!(with_old_field.sessions.is_empty());
     }
 
     #[test]

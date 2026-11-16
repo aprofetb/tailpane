@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.0 (2026-11-16)
+
+Profiles and saved layouts are replaced by one idea: workspaces.
+
+- A workspace is a set of tabs and a grid (with floating copies and PiP windows), saved automatically.
+  Each open workspace has its own window; several can run side by side.
+- Workspace menu in the title bar: switch to another workspace in this window (it opens in the same
+  place), open one in a new window, new, duplicate, rename, colour, manage.
+- Each workspace can have a colour; its window's title bar is tinted with it.
+- Settings are shared by all workspaces.
+- The Layout menu is now Grid: arrangements only (2 columns, 2 x 2, ...).
+- Settings > Profiles is now Settings > Workspaces (switch here, open in a new window, colour,
+  duplicate, rename, delete, startup workspace).
+- Settings > Behaviour: "Restore tabs and grid on start" and "Open at startup" are gone (workspaces
+  always reopen as you left them).
+- Command line: `--workspace NAME` (`--profile` still works).
+- Import/Export: settings, workspaces (with colours), hosts, host keys, themes. Files from older
+  versions still import; their saved layouts become workspaces.
+- Export stops with a message if a saved password cannot be read, instead of leaving it out.
+- Upgrading: profiles become workspaces, saved layouts become workspaces named after the layout, and
+  the settings of the profile used last become the shared settings. The old per-profile settings are
+  kept as `settings-before-0.5.json`, the old layouts folder as `layouts-before-0.5`.
+
 ## 0.4.5 (2026-11-16)
 
 - The tab menu and the pane header tooltips show the shortcuts for Floating copy (Ctrl+Shift+N)

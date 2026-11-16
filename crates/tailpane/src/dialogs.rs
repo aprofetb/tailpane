@@ -101,12 +101,102 @@ fn text_prompt<T: 'static>(title: &'static str, ok: &'static str, initial: &str,
     focus_after_open(input, window);
 }
 
-pub fn save_layout_as(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailApp>) {
-    let me = cx.entity().downgrade();
+// ------------------------------------------------------------------ workspaces
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum WorkspaceDialog {
+    New,
+    Duplicate,
+    Rename,
+}
+
+struct WorkspaceNameForm {
+    app: WeakEntity<TailApp>,
+    mode: WorkspaceDialog,
+    input: Entity<InputState>,
+    error: Option<SharedString>,
+}
+
+impl WorkspaceNameForm {
+    /// Checks the name and does the action; closes the dialog on success.
+    fn submit(&mut self, here: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.input.read(cx).value().to_string();
+        let current = tail_app::paths::workspace();
+        let checked = match self.mode {
+            WorkspaceDialog::Rename if raw.trim() == current => {
+                window.close_dialog(cx);
+                return;
+            }
+            WorkspaceDialog::Rename => tail_app::workspaces::validate_rename(&current, &raw),
+            _ => tail_app::workspaces::validate_name(&raw),
+        };
+        let name = match checked {
+            Ok(n) => n,
+            Err(e) => {
+                self.error = Some(e.into());
+                cx.notify();
+                return;
+            }
+        };
+        window.close_dialog(cx);
+        let mode = self.mode;
+        let _ = self.app.update(cx, |a, cx| match mode {
+            WorkspaceDialog::New => a.create_workspace(&name, here, window, cx),
+            WorkspaceDialog::Duplicate => a.duplicate_workspace(&name, here, window, cx),
+            WorkspaceDialog::Rename => a.rename_workspace(&name, window, cx),
+        });
+    }
+}
+
+impl Render for WorkspaceNameForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let hint = match self.mode {
+            WorkspaceDialog::New => "An empty workspace: its own tabs and grid, saved automatically.",
+            WorkspaceDialog::Duplicate => "A copy of this workspace's tabs, grid, floating copies, PiP windows and colour.",
+            WorkspaceDialog::Rename => "This window reopens under the new name.",
+        };
+        v_flex()
+            .gap_1()
+            .child(Input::new(&self.input))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(hint))
+            .when_some(self.error.clone(), |d, e| d.child(div().text_xs().text_color(theme.danger).child(e)))
+    }
+}
+
+/// Asks for a workspace name, then creates, duplicates or renames.
+pub fn workspace_name(app: &mut TailApp, mode: WorkspaceDialog, window: &mut Window, cx: &mut Context<TailApp>) {
     let _ = app;
-    text_prompt("Save layout", "Save", "", "Layout name, e.g. Production servers", Some("Saves the grid and the tabs in it. Open it later from the Layout menu."), window, cx, move |name, window, cx| {
-        let _ = me.update(cx, |this, cx| this.save_layout(&name, window, cx));
+    let current = tail_app::paths::workspace();
+    let initial = match mode {
+        WorkspaceDialog::New => tail_app::workspaces::suggest_name(&tail_app::workspaces::list()),
+        WorkspaceDialog::Duplicate => tail_app::workspaces::duplicate_name(&current),
+        WorkspaceDialog::Rename => current.clone(),
+    };
+    let me = cx.entity().downgrade();
+    let form = cx.new(|cx| WorkspaceNameForm { app: me, mode, input: cx.new(|cx| InputState::new(window, cx).default_value(initial).placeholder("Workspace name")), error: None });
+    let input = form.read(cx).input.clone();
+    let title = match mode {
+        WorkspaceDialog::New => "New workspace",
+        WorkspaceDialog::Duplicate => "Duplicate workspace",
+        WorkspaceDialog::Rename => "Rename workspace",
+    };
+    window.open_dialog(cx, move |d, _, _| {
+        let (f1, f2, f3) = (form.clone(), form.clone(), form.clone());
+        let mut buttons = h_flex().w_full().justify_end().gap_2().child(Button::new("ws-cancel").label("Cancel").on_click(|_, w, cx| w.close_dialog(cx)));
+        if mode == WorkspaceDialog::Rename {
+            buttons = buttons.child(Button::new("ws-ok").primary().label("Rename").on_click(move |_, w, cx| f1.update(cx, |f, cx| f.submit(true, w, cx))));
+        } else {
+            buttons = buttons
+                .child(Button::new("ws-new-window").label("Open in a new window").on_click(move |_, w, cx| f1.update(cx, |f, cx| f.submit(false, w, cx))))
+                .child(Button::new("ws-here").primary().label("Open here").on_click(move |_, w, cx| f2.update(cx, |f, cx| f.submit(true, w, cx))));
+        }
+        d.title(title).w(px(480.)).child(form.clone()).footer(buttons).on_ok(move |_, w, cx| {
+            f3.update(cx, |f, cx| f.submit(true, w, cx));
+            false
+        })
     });
+    focus_after_open(input, window);
 }
 
 pub fn rename_tab(app: &mut TailApp, id: SessionId, window: &mut Window, cx: &mut Context<TailApp>) {

@@ -12,8 +12,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tail_app::layout::SavedLayout;
 use tail_app::remote::HostsFile;
+use tail_app::workspaces;
 use tail_app::{Axis, DropZone, FloatPane, LayoutNode, PaneId, PipPane, Rect, Session, SessionId, Settings, SourceSpec, TabPosition, ViewPrefs, Workspace};
 use tail_core::{Engine, LogSource, Status};
 
@@ -154,6 +154,10 @@ pub struct TailApp {
     main_window: AnyWindowHandle,
     /// Always-on-top state last applied to the main window.
     applied_on_top: bool,
+    /// This workspace's accent colour (title bar tint and name).
+    accent: Option<Hsla>,
+    /// Handed over to another window (switch or rename): stop saving here.
+    leaving: bool,
     /// Screen bounds of each split divider (last frame), so a click on a
     /// divider knows how far along it was.
     divider_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, (Bounds<Pixels>, Vec<usize>)>>>,
@@ -176,11 +180,8 @@ impl TailApp {
         let verifier = Arc::new(UiVerifier { tx: key_tx });
 
         let settings = cx.global::<UiConfig>().settings.clone();
-        let mut ws = match (&settings.startup_layout, settings.restore_session) {
-            (Some(name), _) => SavedLayout::load(name).map(Workspace::from_saved).unwrap_or_else(|_| Workspace::load()),
-            (None, true) => Workspace::load(),
-            (None, false) => Workspace::default(),
-        };
+        let _ = &settings;
+        let mut ws = Workspace::load();
         ws.repair();
         let focused_pane = ws.active.as_ref().and_then(|a| ws.layout.pane_of(a)).unwrap_or_else(|| ws.layout.panes()[0].0);
 
@@ -244,6 +245,8 @@ impl TailApp {
             pips: Vec::new(),
             main_window: window.window_handle(),
             applied_on_top: false,
+            accent: workspaces::accent(&tail_app::paths::workspace()).as_deref().and_then(parse_hex),
+            leaving: false,
             focus: cx.focus_handle(),
             divider_bounds: Default::default(),
             _tasks: tasks,
@@ -591,7 +594,15 @@ impl TailApp {
         }));
     }
 
+    /// Saves the workspace file right away (e.g. before it is copied).
+    pub fn save_workspace_now(&mut self) {
+        self.save_now();
+    }
+
     fn save_now(&self) {
+        if self.leaving {
+            return;
+        }
         if let Err(e) = self.ws.save() {
             eprintln!("saving workspace failed: {e}");
         }
@@ -734,7 +745,6 @@ impl TailApp {
                 self.focused_pane = self.ws.layout.panes()[0].0;
             }
             self.ws.active = self.active_session();
-            self.ws.layout_name = None;
             self.schedule_save(cx);
             cx.notify();
         }
@@ -750,7 +760,6 @@ impl TailApp {
         }
         layout.fill_empty(order);
         self.ws.layout = layout;
-        self.ws.layout_name = None;
         self.focused_pane = self.ws.layout.panes()[0].0;
         self.ws.active = self.active_session();
         self.schedule_save(cx);
@@ -772,54 +781,6 @@ impl TailApp {
             l.view.focus_handle(cx).focus(window, cx);
         }
         self.schedule_save(cx);
-        cx.notify();
-    }
-
-    pub fn load_layout(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match SavedLayout::load(name) {
-            Ok(l) => {
-                let new_ws = Workspace::from_saved(l);
-                // Stop sessions that are not part of the layout; start the new ones.
-                let keep: Vec<SessionId> = new_ws.sessions.iter().map(|s| s.id.clone()).collect();
-                let gone: Vec<SessionId> = self.live.keys().filter(|k| !keep.contains(k)).cloned().collect();
-                for id in &gone {
-                    if let Some(l) = self.live.remove(id) {
-                        self.engine.close(&l.source);
-                    }
-                }
-                // Floating copies and PiP windows of tabs that stay open stay too.
-                self.sync_extra_prefs(cx);
-                self.drop_extras(|s| gone.iter().any(|g| g == s), cx);
-                let (floats, pips) = (std::mem::take(&mut self.ws.floats), std::mem::take(&mut self.ws.pips));
-                self.ws = new_ws;
-                self.ws.floats = floats.into_iter().filter(|f| keep.contains(&f.session)).collect();
-                self.ws.pips = pips.into_iter().filter(|p| keep.contains(&p.session)).collect();
-                let sessions = self.ws.sessions.clone();
-                for s in &sessions {
-                    if !self.live.contains_key(&s.id) {
-                        self.start_live(s, window, cx);
-                    }
-                }
-                self.focused_pane = self.ws.layout.panes()[0].0;
-                self.schedule_save(cx);
-                cx.notify();
-            }
-            Err(e) => window.push_notification(Notification::error(format!("Cannot open layout: {e}")), cx),
-        }
-    }
-
-    pub fn save_layout(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let name = name.trim();
-        if name.is_empty() {
-            return;
-        }
-        match self.ws.to_saved(name).save() {
-            Ok(()) => {
-                self.ws.layout_name = Some(name.to_string());
-                window.push_notification(Notification::success(format!("Layout \"{name}\" saved")), cx);
-            }
-            Err(e) => window.push_notification(Notification::error(format!("Cannot save layout: {e}")), cx),
-        }
         cx.notify();
     }
 
@@ -896,6 +857,122 @@ impl TailApp {
             let snippets = self.hosts.snippets.clone();
             self.settings_view = Some(cx.new(|cx| crate::settings_view::SettingsView::new(me, snippets, window, cx)));
         }
+        cx.notify();
+    }
+}
+
+// ------------------------------------------------------------ workspaces
+
+/// `#rrggbb` as a colour.
+pub fn parse_hex(s: &str) -> Option<Hsla> {
+    let v = u32::from_str_radix(s.trim().trim_start_matches('#'), 16).ok()?;
+    Some(rgb(v).into())
+}
+
+impl TailApp {
+    /// Shows workspace `name` in place of this one: the other workspace
+    /// opens where this window is, then this one closes (one process per
+    /// workspace). If it is already open elsewhere, that window comes forward.
+    pub fn switch_workspace(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if name == tail_app::paths::workspace() {
+            return;
+        }
+        if crate::instance::is_running(name) {
+            crate::instance::hand_off(name, &[]);
+            return;
+        }
+        self.sync_extra_prefs(cx);
+        self.save_now();
+        let bounds = crate::format_bounds(window.window_bounds());
+        match crate::instance::launch_workspace(name, Some(&bounds)) {
+            Ok(()) => self.close_when_running(name, cx),
+            Err(e) => window.push_notification(Notification::error(format!("Cannot open \"{name}\": {e}")), cx),
+        }
+    }
+
+    /// Quits once workspace `name` has a window (or after a few seconds),
+    /// so the screen is never empty in between.
+    fn close_when_running(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.leaving = true;
+        let target = name.to_string();
+        cx.spawn(async move |_, cx| {
+            for _ in 0..60 {
+                if crate::instance::is_running(&target) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
+            // Give the new window a moment to draw.
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// Opens workspace `name` in its own window (or brings it forward).
+    pub fn open_workspace_window(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::instance::is_running(name) {
+            crate::instance::hand_off(name, &[]);
+        } else if let Err(e) = crate::instance::launch_workspace(name, None) {
+            window.push_notification(Notification::error(format!("Cannot open \"{name}\": {e}")), cx);
+        }
+    }
+
+    /// Creates an empty workspace and opens it here or in a new window.
+    pub fn create_workspace(&mut self, name: &str, here: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = workspaces::create(name) {
+            return window.push_notification(Notification::error(format!("Cannot create \"{name}\": {e}")), cx);
+        }
+        if here { self.switch_workspace(name, window, cx) } else { self.open_workspace_window(name, window, cx) }
+    }
+
+    /// Copies this workspace (tabs, grid, floating copies, PiP windows,
+    /// colour) and opens the copy here or in a new window.
+    pub fn duplicate_workspace(&mut self, name: &str, here: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_extra_prefs(cx);
+        self.save_now();
+        if let Err(e) = workspaces::duplicate(&tail_app::paths::workspace(), name) {
+            return window.push_notification(Notification::error(format!("Cannot duplicate: {e}")), cx);
+        }
+        if here { self.switch_workspace(name, window, cx) } else { self.open_workspace_window(name, window, cx) }
+    }
+
+    /// Renames this workspace: saves, renames its folder, and reopens it
+    /// under the new name in this window's place.
+    pub fn rename_workspace(&mut self, to: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let from = tail_app::paths::workspace();
+        self.sync_extra_prefs(cx);
+        self.save_now();
+        if let Err(e) = workspaces::rename(&from, to) {
+            return window.push_notification(Notification::error(format!("Cannot rename: {e}")), cx);
+        }
+        let bounds = crate::format_bounds(window.window_bounds());
+        match crate::instance::launch_workspace(to, Some(&bounds)) {
+            Ok(()) => self.close_when_running(to, cx),
+            Err(e) => window.push_notification(Notification::error(format!("Renamed, but cannot reopen: {e}")), cx),
+        }
+    }
+
+    pub fn set_accent(&mut self, hex: Option<String>, cx: &mut Context<Self>) {
+        let _ = workspaces::set_accent(&tail_app::paths::workspace(), hex.clone());
+        self.accent = hex.as_deref().and_then(parse_hex);
+        cx.notify();
+    }
+
+    /// Opens settings at a section (e.g. "Workspaces").
+    pub fn open_settings_section(&mut self, section: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.show_settings {
+            self.toggle_settings(window, cx);
+        }
+        if let Some(sv) = &self.settings_view {
+            let section = section.to_string();
+            sv.update(cx, |sv, cx| sv.show_section(&section, window, cx));
+        }
+    }
+
+    /// The accent may have been changed in Settings › Workspaces.
+    pub fn reload_accent(&mut self, cx: &mut Context<Self>) {
+        self.accent = workspaces::accent(&tail_app::paths::workspace()).as_deref().and_then(parse_hex);
         cx.notify();
     }
 }
@@ -1285,7 +1362,7 @@ impl TailApp {
                 .menu("Run local command…", Box::new(OpenCommand))
                 .menu("Reopen closed tab", Box::new(ReopenClosedTab))
                 .separator()
-                .menu("Open another profile…", Box::new(OpenProfile));
+                .menu("Open a workspace in a new window…", Box::new(OpenWorkspace));
             if !recent.is_empty() {
                 m = m.separator().label("Recent files");
                 for p in &recent {
@@ -1300,87 +1377,118 @@ impl TailApp {
         })
     }
 
-    fn layout_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Grid arrangements (the tabs stay; only the panes change).
+    fn grid_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
-        let saved = SavedLayout::list();
-        let current = self.ws.layout_name.clone();
-        let startup = self.settings(cx).startup_layout.clone();
-        Button::new("layouts")
-            .ghost()
-            .small()
-            .icon(IconName::LayoutDashboard)
-            .label(current.clone().unwrap_or_else(|| "Layout".into()))
-            .tooltip("Grid layouts")
-            .dropdown_menu(move |menu, window, cx| {
-                let preset = |label: &'static str, mk: fn() -> LayoutNode| {
-                    let me = me.clone();
-                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                        let _ = me.update(cx, |this, cx| this.apply_preset(mk(), cx));
-                    })
-                };
-                let mut m = menu
-                    .label("Arrange")
-                    .item(preset("Single pane", || LayoutNode::pane(1, None)))
-                    .item(preset("2 columns", || LayoutNode::columns(2)))
-                    .item(preset("3 columns", || LayoutNode::columns(3)))
-                    .item(preset("2 rows", || LayoutNode::rows(2)))
-                    .item(preset("2 × 2 grid", || LayoutNode::grid(2, 2)))
-                    .item(preset("3 × 2 grid", || LayoutNode::grid(2, 3)))
-                    .item(preset("1 large + 2 stacked", LayoutNode::one_plus_two))
-                    .separator()
-                    .menu("Split focused pane right", Box::new(SplitRight))
-                    .menu("Split focused pane down", Box::new(SplitDown))
-                    .menu("Close focused pane", Box::new(ClosePane))
-                    .separator()
-                    .menu("Save layout as…", Box::new(SaveLayoutAs));
-                if let Some(cur) = current.clone() {
-                    let me = me.clone();
-                    m = m.item(PopupMenuItem::new(format!("Save \"{cur}\"")).on_click(move |_, window, cx| {
-                        let _ = me.update(cx, |this, cx| this.save_layout(&cur, window, cx));
-                    }));
-                }
-                if !saved.is_empty() {
-                    let me2 = me.clone();
-                    let saved2 = saved.clone();
-                    let startup2 = startup.clone();
-                    m = m.separator().label("Saved layouts");
-                    for name in &saved {
-                        let me = me.clone();
-                        let n = name.clone();
-                        let mark = if startup.as_deref() == Some(name.as_str()) { "  (startup)" } else { "" };
-                        m = m.item(PopupMenuItem::new(format!("{name}{mark}")).on_click(move |_, window, cx| {
-                            let _ = me.update(cx, |this, cx| this.load_layout(&n, window, cx));
-                        }));
-                    }
-                    m = m.submenu("Manage saved layouts", window, cx, move |sub, _, _| {
-                        let mut sub = sub;
-                        for name in &saved2 {
-                            let me = me2.clone();
-                            let n = name.clone();
-                            let is_startup = startup2.as_deref() == Some(name.as_str());
-                            sub = sub.item(PopupMenuItem::new(if is_startup { format!("Don't open \"{name}\" at startup") } else { format!("Open \"{name}\" at startup") }).on_click(move |_, _, cx| {
-                                let v = if is_startup { None } else { Some(n.clone()) };
-                                cx.update_global::<UiConfig, _>(|c, _| c.settings.startup_layout = v.clone());
-                                let _ = me.update(cx, |_, cx| cx.notify());
-                            }));
-                            let me = me2.clone();
-                            let n = name.clone();
-                            sub = sub.item(PopupMenuItem::new(format!("Delete \"{name}\"")).on_click(move |_, window, cx| {
-                                let _ = SavedLayout::delete(&n);
-                                let _ = me.update(cx, |this, cx| {
-                                    if this.ws.layout_name.as_deref() == Some(n.as_str()) {
-                                        this.ws.layout_name = None;
+        Button::new("grid").ghost().small().icon(IconName::LayoutDashboard).label("Grid").tooltip("Arrange the panes").dropdown_menu(move |menu, _, _| {
+            let preset = |label: &'static str, mk: fn() -> LayoutNode| {
+                let me = me.clone();
+                PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    let _ = me.update(cx, |this, cx| this.apply_preset(mk(), cx));
+                })
+            };
+            menu.label("Arrange")
+                .item(preset("Single pane", || LayoutNode::pane(1, None)))
+                .item(preset("2 columns", || LayoutNode::columns(2)))
+                .item(preset("3 columns", || LayoutNode::columns(3)))
+                .item(preset("2 rows", || LayoutNode::rows(2)))
+                .item(preset("2 × 2 grid", || LayoutNode::grid(2, 2)))
+                .item(preset("3 × 2 grid", || LayoutNode::grid(2, 3)))
+                .item(preset("1 large + 2 stacked", LayoutNode::one_plus_two))
+                .separator()
+                .menu("Split focused pane right", Box::new(SplitRight))
+                .menu("Split focused pane down", Box::new(SplitDown))
+                .menu("Close focused pane", Box::new(ClosePane))
+        })
+    }
+
+    /// The workspace name in the title bar, with its menu.
+    fn workspace_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity().downgrade();
+        let current = tail_app::paths::workspace();
+        let theme = cx.theme().clone();
+        let accent = self.accent;
+        let label = current.clone();
+        h_flex()
+            .id("ws-menu-wrap")
+            .occlude()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(div().size(px(8.)).rounded_full().bg(accent.unwrap_or(theme.muted_foreground.opacity(0.5))))
+            .child(
+                Button::new("workspace")
+                    .ghost()
+                    .small()
+                    .label(label)
+                    .tooltip("Workspace: switch, open another in a new window, new, duplicate, rename, colour")
+                    .dropdown_menu(move |menu, window, cx| {
+                        let names = workspaces::list();
+                        let others: Vec<(String, bool)> = names.iter().filter(|n| **n != current).map(|n| (n.clone(), crate::instance::is_running(n))).collect();
+                        let mut m = menu.label(format!("Workspace: {current}"));
+                        if !others.is_empty() {
+                            let (me1, me2, o1, o2) = (me.clone(), me.clone(), others.clone(), others.clone());
+                            m = m
+                                .submenu("Switch to (this window)", window, cx, move |sub, _, _| {
+                                    let mut sub = sub;
+                                    for (n, open) in &o1 {
+                                        let me = me1.clone();
+                                        let name = n.clone();
+                                        let label = if *open { format!("{n}   (open in another window)") } else { n.clone() };
+                                        sub = sub.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                            let _ = me.update(cx, |this, cx| this.switch_workspace(&name, window, cx));
+                                        }));
                                     }
-                                    window.push_notification(Notification::info(format!("Layout \"{n}\" deleted")), cx);
-                                    cx.notify();
+                                    sub
+                                })
+                                .submenu("Open in a new window", window, cx, move |sub, _, _| {
+                                    let mut sub = sub;
+                                    for (n, open) in &o2 {
+                                        let me = me2.clone();
+                                        let name = n.clone();
+                                        let label = if *open { format!("{n}   (bring to front)") } else { n.clone() };
+                                        sub = sub.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                            let _ = me.update(cx, |this, cx| this.open_workspace_window(&name, window, cx));
+                                        }));
+                                    }
+                                    sub
                                 });
+                        }
+                        let (me3, me4, me5, me6, me7) = (me.clone(), me.clone(), me.clone(), me.clone(), me.clone());
+                        let can_rename = current != workspaces::DEFAULT;
+                        m = m
+                            .separator()
+                            .item(PopupMenuItem::new("New workspace…").on_click(move |_, window, cx| {
+                                let _ = me3.update(cx, |this, cx| crate::dialogs::workspace_name(this, crate::dialogs::WorkspaceDialog::New, window, cx));
+                            }))
+                            .item(PopupMenuItem::new("Duplicate this workspace…").on_click(move |_, window, cx| {
+                                let _ = me4.update(cx, |this, cx| crate::dialogs::workspace_name(this, crate::dialogs::WorkspaceDialog::Duplicate, window, cx));
+                            }));
+                        if can_rename {
+                            m = m.item(PopupMenuItem::new("Rename this workspace…").on_click(move |_, window, cx| {
+                                let _ = me5.update(cx, |this, cx| crate::dialogs::workspace_name(this, crate::dialogs::WorkspaceDialog::Rename, window, cx));
                             }));
                         }
-                        sub
-                    });
-                }
-                m
-            })
+                        m.submenu("Colour", window, cx, move |sub, _, _| {
+                            let mut sub = sub;
+                            let me = me6.clone();
+                            sub = sub.item(PopupMenuItem::new("None").on_click(move |_, _, cx| {
+                                let _ = me.update(cx, |this, cx| this.set_accent(None, cx));
+                            }));
+                            for (label, hex) in workspaces::ACCENTS {
+                                let me = me6.clone();
+                                sub = sub.item(PopupMenuItem::new(*label).on_click(move |_, _, cx| {
+                                    let _ = me.update(cx, |this, cx| this.set_accent(Some(hex.to_string()), cx));
+                                }));
+                            }
+                            sub
+                        })
+                        .separator()
+                        .item(PopupMenuItem::new("Manage workspaces…").on_click(move |_, window, cx| {
+                            let _ = me7.update(cx, |this, cx| this.open_settings_section("Workspaces", window, cx));
+                        }))
+                    }),
+            )
     }
 
     fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1389,8 +1497,12 @@ impl TailApp {
         let dark = crate::theme::is_dark(cx);
         let tabs: Vec<AnyElement> = if top_tabs { self.ws.sessions.iter().enumerate().map(|(i, s)| self.render_tab(i, s, false, cx)).collect() } else { vec![] };
         let _ = window;
+        let title_bg = match self.accent {
+            Some(a) => theme.title_bar.blend(a.opacity(0.16)),
+            None => theme.title_bar,
+        };
         TitleBar::new()
-            .bg(theme.title_bar)
+            .bg(title_bg)
             .border_color(theme.title_bar_border)
             .child(
                 h_flex()
@@ -1398,7 +1510,7 @@ impl TailApp {
                     .min_w_0()
                     .items_end()
                     .gap_1()
-                    .child(h_flex().flex_none().h_full().items_center().gap_1().px_2().child(img(app_icon()).size(px(18.))).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Tailpane")).when(tail_app::paths::profile() != tail_app::profiles::DEFAULT, |d| d.child(div().px_1p5().rounded(px(4.)).bg(theme.primary.opacity(0.15)).text_xs().text_color(theme.primary).child(tail_app::paths::profile()))))
+                    .child(h_flex().flex_none().h_full().items_center().gap_1().px_2().child(img(app_icon()).size(px(18.))).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Tailpane")).child(self.workspace_menu(cx)))
                     .when(top_tabs, |d| {
                         d.child(
                             h_flex()
@@ -1438,7 +1550,7 @@ impl TailApp {
                             .items_center()
                             .gap_0p5()
                             .pr_2()
-                            .child(self.layout_menu(cx))
+                            .child(self.grid_menu(cx))
                             .child({
                                 let on_top = self.settings(cx).always_on_top;
                                 Button::new("on-top")
@@ -2124,9 +2236,8 @@ impl Render for TailApp {
             .on_action(cx.listener(|_, _: &OpenFile, window, cx| crate::dialogs::open_file(None, window, cx)))
             .on_action(cx.listener(|this, _: &OpenRemote, window, cx| crate::dialogs::open_remote(this, None, window, cx)))
             .on_action(cx.listener(|this, _: &OpenCommand, window, cx| crate::dialogs::open_command(this, None, window, cx)))
-            .on_action(cx.listener(|_, _: &OpenProfile, _, _| crate::instance::launch_another()))
+            .on_action(cx.listener(|_, _: &OpenWorkspace, _, _| crate::instance::launch_another()))
             .on_action(cx.listener(|this, _: &ManageHosts, window, cx| crate::dialogs::manage_hosts(this, window, cx)))
-            .on_action(cx.listener(|this, _: &SaveLayoutAs, window, cx| crate::dialogs::save_layout_as(this, window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 if let Some(id) = this.active_session() {
                     this.close_session(&id, window, cx);

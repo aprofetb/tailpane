@@ -11,7 +11,7 @@ mod instance;
 mod live;
 mod logview;
 mod picker;
-mod profiles_view;
+mod workspaces_view;
 mod selection;
 mod settings_view;
 mod theme;
@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use tail_app::Settings;
-use tail_app::profiles::{self, AppState};
+use tail_app::workspaces::{self, AppState};
 
 use crate::app::TailApp;
 use crate::live::UiConfig;
@@ -72,22 +72,56 @@ impl AssetSource for TailAssets {
     }
 }
 
-/// `tailpane.exe [--profile NAME] [files...]`
-fn parse_args() -> (Option<String>, Vec<PathBuf>) {
-    let mut profile = None;
-    let mut files = Vec::new();
+struct Args {
+    workspace: Option<String>,
+    files: Vec<PathBuf>,
+    /// Where to put the window (set when switching workspaces in place).
+    bounds: Option<String>,
+}
+
+/// `tailpane.exe [--workspace NAME] [--bounds [max:]x,y,w,h] [files...]`
+/// (`--profile` / `-p` still work for `--workspace` / `-w`).
+fn parse_args() -> Args {
+    let mut out = Args { workspace: None, files: Vec::new(), bounds: None };
     let mut args = std::env::args_os().skip(1);
+    let value = |v: Option<std::ffi::OsString>| v.map(|v| v.to_string_lossy().trim().to_string()).filter(|v| !v.is_empty());
     while let Some(a) = args.next() {
-        let s = a.to_string_lossy();
-        if s == "--profile" || s == "-p" {
-            profile = args.next().map(|v| v.to_string_lossy().trim().to_string()).filter(|v| !v.is_empty());
-        } else if let Some(v) = s.strip_prefix("--profile=") {
-            profile = Some(v.trim().to_string()).filter(|v| !v.is_empty());
+        let s = a.to_string_lossy().into_owned();
+        if ["--workspace", "-w", "--profile", "-p"].contains(&s.as_str()) {
+            out.workspace = value(args.next());
+        } else if let Some(v) = s.strip_prefix("--workspace=").or_else(|| s.strip_prefix("--profile=")) {
+            out.workspace = Some(v.trim().to_string()).filter(|v| !v.is_empty());
+        } else if s == "--bounds" {
+            out.bounds = value(args.next());
         } else if !s.starts_with("--") {
-            files.push(PathBuf::from(a));
+            out.files.push(PathBuf::from(a));
         }
     }
-    (profile, files)
+    out
+}
+
+/// `[max:]x,y,w,h` (logical pixels) as window bounds.
+pub fn parse_bounds(s: &str) -> Option<WindowBounds> {
+    let (max, rest) = match s.strip_prefix("max:") {
+        Some(r) => (true, r),
+        None => (false, s),
+    };
+    let v: Vec<f32> = rest.split(',').map(|p| p.trim().parse::<f32>()).collect::<Result<_, _>>().ok()?;
+    let [x, y, w, h] = v[..] else { return None };
+    if !(w >= 200.0 && h >= 150.0) {
+        return None;
+    }
+    let b = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+    Some(if max { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) })
+}
+
+/// The inverse of `parse_bounds`.
+pub fn format_bounds(b: WindowBounds) -> String {
+    let (max, r) = match b {
+        WindowBounds::Windowed(r) => (false, r),
+        WindowBounds::Maximized(r) | WindowBounds::Fullscreen(r) => (true, r),
+    };
+    format!("{}{},{},{},{}", if max { "max:" } else { "" }, f32::from(r.origin.x), f32::from(r.origin.y), f32::from(r.size.width), f32::from(r.size.height))
 }
 
 fn main() {
@@ -99,17 +133,18 @@ fn main() {
             trace(&format!("renders in 5 s: root {} views {} root-render-us {} view-render-us {}", RENDERS_ROOT.swap(0, Relaxed), RENDERS_VIEW.swap(0, Relaxed), RENDER_US.swap(0, Relaxed), VIEW_US.swap(0, Relaxed)));
         });
     }
-    let (profile_arg, paths) = parse_args();
-    profiles::migrate_legacy();
+    let Args { workspace: ws_arg, files: paths, bounds } = parse_args();
+    // Profiles and saved layouts of older versions become workspaces (once).
+    workspaces::migrate();
 
-    // Which profile? An explicit --profile wins. With nothing running, open
-    // the startup (or last used) profile. Otherwise ask (picker window).
-    let choice: Option<String> = match profile_arg {
+    // Which workspace? An explicit --workspace wins. With nothing running,
+    // open the startup (or last used) one. Otherwise ask (picker window).
+    let choice: Option<String> = match ws_arg {
         Some(p) => Some(p),
         None if instance::any_running() => None,
-        None => Some(AppState::load().initial_profile()),
+        None => Some(AppState::load().initial_workspace()),
     };
-    // That profile is already open: give it the files and stop here.
+    // That workspace is already open: give it the files and stop here.
     if let Some(p) = &choice
         && instance::is_running(p)
         && instance::hand_off(p, &paths)
@@ -128,7 +163,8 @@ fn main() {
         actions::bind(cx);
         match choice {
             Some(p) => {
-                if !start_profile(&p, paths.clone(), cx) {
+                let at = bounds.as_deref().and_then(parse_bounds);
+                if !start_workspace(&p, paths.clone(), at, cx) {
                     cx.quit();
                 }
             }
@@ -140,23 +176,23 @@ fn main() {
     });
 }
 
-/// Claims `name` for this process and opens its main window. If another
-/// process got there first, hands the files over and returns false.
-pub fn start_profile(name: &str, paths: Vec<PathBuf>, cx: &mut App) -> bool {
+/// Claims workspace `name` for this process and opens its main window (at
+/// `at`, or centred). If another process got there first, hands the files
+/// over and returns false.
+pub fn start_workspace(name: &str, paths: Vec<PathBuf>, at: Option<WindowBounds>, cx: &mut App) -> bool {
     let mut state = AppState::load();
-    if !profiles::exists(name) {
-        let from = state.last_profile.clone().unwrap_or_else(|| profiles::DEFAULT.to_string());
-        if let Err(e) = profiles::create(name, Some(&from)) {
-            eprintln!("cannot create profile {name}: {e}");
-            return false;
-        }
+    if !workspaces::exists(name)
+        && let Err(e) = workspaces::create(name)
+    {
+        eprintln!("cannot create workspace {name}: {e}");
+        return false;
     }
     let Some(open_rx) = instance::acquire(name) else {
         instance::hand_off(name, &paths);
         return false;
     };
-    tail_app::paths::set_profile(name);
-    state.last_profile = Some(name.to_string());
+    tail_app::paths::set_workspace(name);
+    state.last_workspace = Some(name.to_string());
     let _ = state.save();
 
     let settings = Settings::load();
@@ -165,9 +201,9 @@ pub fn start_profile(name: &str, paths: Vec<PathBuf>, cx: &mut App) -> bool {
     cx.set_global(cfg);
     theme::apply(&theme_setting, None, cx);
 
-    let title = if name == profiles::DEFAULT { "Tailpane".to_string() } else { format!("Tailpane — {name}") };
+    let title = if name == workspaces::DEFAULT { "Tailpane".to_string() } else { format!("Tailpane — {name}") };
     let opts = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1400.), px(880.)), cx))),
+        window_bounds: Some(at.unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, size(px(1400.), px(880.)), cx)))),
         window_min_size: Some(size(px(640.), px(400.))),
         ..TitleBar::window_options()
     };

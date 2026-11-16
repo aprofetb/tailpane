@@ -6,14 +6,13 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tail_app::layout::SavedLayout;
 use tail_app::remote::Snippet;
 use tail_app::{FlashOn, HighlightRule, InitialLoad, Settings, TabPosition};
 
 use crate::app::TailApp;
 use crate::live::{UiConfig, update_settings};
 
-const SECTIONS: [&str; 9] = ["Appearance", "Themes", "Reading", "Behaviour", "Profiles", "Highlighting", "Remote", "Import / Export", "About"];
+const SECTIONS: [&str; 9] = ["Appearance", "Themes", "Reading", "Behaviour", "Workspaces", "Highlighting", "Remote", "Import / Export", "About"];
 const COLORS: [&str; 11] = ["error", "warning", "info", "success", "muted", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"];
 
 struct RuleInputs {
@@ -33,7 +32,7 @@ pub struct SettingsView {
     section: usize,
     theme_editor: Option<Entity<crate::theme_editor::ThemeEditor>>,
     backup: Option<Entity<crate::backup_view::BackupView>>,
-    profiles: Option<Entity<crate::profiles_view::ProfilesView>>,
+    workspaces: Option<Entity<crate::workspaces_view::WorkspacesView>>,
     font: Entity<InputState>,
     font_size: Entity<InputState>,
     line_height: Entity<InputState>,
@@ -69,7 +68,7 @@ impl SettingsView {
             section: 0,
             theme_editor: None,
             backup: None,
-            profiles: None,
+            workspaces: None,
             font: mk(s.font_family.clone(), window, cx),
             font_size: mk(s.font_size.to_string(), window, cx),
             line_height: mk(s.line_height.to_string(), window, cx),
@@ -247,7 +246,10 @@ impl SettingsView {
         self.section = i;
         match SECTIONS[i] {
             "Themes" if self.theme_editor.is_none() => self.theme_editor = Some(cx.new(|cx| crate::theme_editor::ThemeEditor::new(window, cx))),
-            "Profiles" if self.profiles.is_none() => self.profiles = Some(cx.new(|cx| crate::profiles_view::ProfilesView::new(window, cx))),
+            "Workspaces" if self.workspaces.is_none() => {
+                let app = self.app.clone();
+                self.workspaces = Some(cx.new(|cx| crate::workspaces_view::WorkspacesView::new(app, window, cx)));
+            }
             "Import / Export" if self.backup.is_none() => {
                 let app = self.app.clone();
                 self.backup = Some(cx.new(|cx| crate::backup_view::BackupView::new(app, window, cx)));
@@ -258,6 +260,13 @@ impl SettingsView {
             self.leave_theme_editor(window, cx);
         }
         cx.notify();
+    }
+
+    /// Shows a section by name (e.g. from the title bar's workspace menu).
+    pub fn show_section(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = SECTIONS.iter().position(|s| *s == name) {
+            self.set_section(i, window, cx);
+        }
     }
 
     /// Drops an unsaved theme preview (back to the theme chosen in settings).
@@ -332,12 +341,8 @@ impl Render for SettingsView {
                     .into_any_element()
             }
             "Behaviour" => {
-                let mut layouts: Vec<(Option<String>, SharedString)> = vec![(None, "Last session".into())];
-                layouts.extend(SavedLayout::list().into_iter().map(|n| (Some(n.clone()), n.into())));
                 v_flex()
                     .child(row("Follow new lines when opening", Some("Scroll stays at the end until you scroll up."), check("follow", s.follow_on_open, |s, v| s.follow_on_open = v), cx))
-                    .child(row("Restore tabs and grid on start", None, check("restore", s.restore_session, |s, v| s.restore_session = v), cx))
-                    .child(row("Open at startup", None, chips("startup", layouts, &s.startup_layout, |s, v| s.startup_layout = v), cx))
                     .child(row("Recent files kept", None, div().w(px(90.)).child(Input::new(&self.recent_limit).small()), cx))
                     .child(row("Clear recent files", None, Button::new("clear-recent").small().outline().label("Clear").on_click(|_, _, cx| update_settings(cx, |s| s.recent_files.clear())), cx))
                     .child(row("Keep window on top", Some("Stay above other apps (title bar pin, Ctrl+Shift+A)."), check("ontop", s.always_on_top, |s, v| s.always_on_top = v), cx))
@@ -473,7 +478,7 @@ impl Render for SettingsView {
                     })))
                     .into_any_element()
             }
-            "Profiles" => match &self.profiles {
+            "Workspaces" => match &self.workspaces {
                 Some(p) => p.clone().into_any_element(),
                 None => div().into_any_element(),
             },
@@ -498,6 +503,6 @@ impl Render for SettingsView {
             .size_full()
             .bg(theme.background)
             .child(nav)
-            .child(v_flex().id("settings-body").flex_1().h_full().overflow_y_scroll().p_4().gap_2().child(div().text_xl().font_weight(FontWeight::SEMIBOLD).pb_2().child(SECTIONS[self.section])).child(body))
+            .child(v_flex().id("settings-body").flex_1().min_w_0().h_full().overflow_y_scroll().p_4().gap_2().child(div().text_xl().font_weight(FontWeight::SEMIBOLD).pb_2().child(SECTIONS[self.section])).child(body))
     }
 }

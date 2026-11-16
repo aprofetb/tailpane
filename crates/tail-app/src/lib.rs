@@ -1,17 +1,17 @@
 //! Tailpane application model, independent of the UI toolkit.
 //!
 //! Everything here is plain data with JSON persistence, so the UI layer can
-//! be replaced without touching settings, sessions or saved layouts.
+//! be replaced without touching settings, sessions or workspaces.
 
 pub mod bundle;
 pub mod credentials;
 pub mod layout;
 pub mod paths;
-pub mod profiles;
 pub mod remote;
 pub mod session;
 pub mod settings;
 pub mod store;
+pub mod workspaces;
 
 pub use layout::{Axis, DropZone, LayoutNode, PaneId, SavedLayout};
 pub use remote::{AuthMethod, HostProfile, Snippet};

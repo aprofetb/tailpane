@@ -86,9 +86,6 @@ pub struct Settings {
 
     // Behaviour
     pub follow_on_open: bool,
-    pub restore_session: bool,
-    /// Saved layout opened at startup instead of the last session.
-    pub startup_layout: Option<String>,
     pub confirm_close_remote: bool,
     /// Keep the main window above other apps (title bar pin).
     pub always_on_top: bool,
@@ -125,8 +122,6 @@ impl Default for Settings {
             strip_ansi: true,
             stream_buffer_mb: 256,
             follow_on_open: true,
-            restore_session: true,
-            startup_layout: None,
             confirm_close_remote: true,
             always_on_top: false,
             pip_opacity: 1.0,

@@ -29,7 +29,7 @@ pub struct BackupView {
     message: Option<(SharedString, bool)>,
 }
 
-const PARTS: [&str; 5] = ["Settings (all profiles)", "SSH hosts and snippets", "Saved layouts", "Trusted host keys", "Themes"];
+const PARTS: [&str; 5] = ["Settings", "SSH hosts and snippets", "Workspaces", "Trusted host keys", "Themes"];
 
 impl BackupView {
     pub fn new(app: WeakEntity<TailApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -65,7 +65,7 @@ impl BackupView {
             }
             secrets = Some(a);
         }
-        let opts = ExportOptions { settings: self.ex[0], hosts: self.ex[1], layouts: self.ex[2], known_hosts: self.ex[3], themes: self.ex[4], secrets_password: secrets };
+        let opts = ExportOptions { settings: self.ex[0], hosts: self.ex[1], workspaces: self.ex[2], known_hosts: self.ex[3], themes: self.ex[4], secrets_password: secrets };
         let dir = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents")).filter(|p| p.is_dir()).unwrap_or_else(std::env::temp_dir);
         let suggested = format!("tailpane-settings.{}", bundle::EXTENSION);
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
@@ -94,7 +94,7 @@ impl BackupView {
             let Some(path) = paths.into_iter().next() else { return };
             let _ = this.update(cx, |this, cx| match bundle::read(&path) {
                 Ok(b) => {
-                    this.im = [b.profiles.is_some(), b.hosts.is_some(), b.layouts.is_some(), b.known_hosts.is_some(), b.themes.is_some()];
+                    this.im = [b.shared_settings().is_some(), b.hosts.is_some(), !b.all_workspaces().is_empty(), b.known_hosts.is_some(), b.themes.is_some()];
                     this.im_secrets = b.secrets.is_some();
                     this.loaded = Some((path, b));
                     this.message = None;
@@ -113,7 +113,7 @@ impl BackupView {
         if use_secrets && pw.is_empty() {
             return self.msg("Enter the export password, or untick passwords", true, cx);
         }
-        let choices = ImportChoices { settings: self.im[0], hosts: self.im[1], layouts: self.im[2], known_hosts: self.im[3], themes: self.im[4], secrets_password: use_secrets.then_some(pw) };
+        let choices = ImportChoices { settings: self.im[0], hosts: self.im[1], workspaces: self.im[2], known_hosts: self.im[3], themes: self.im[4], secrets_password: use_secrets.then_some(pw) };
         self.msg("Importing…", false, cx);
         let task = cx.background_executor().spawn(async move { bundle::apply(&b, &choices) });
         cx.spawn_in(window, async move |this, cx| {
@@ -123,7 +123,7 @@ impl BackupView {
                     // Pick up what changed in the running window.
                     let hosts = HostsFile::load();
                     let _ = this.app.update(cx, |a, cx| a.set_hosts(hosts, window, cx));
-                    if report.profiles.contains(&tail_app::paths::profile()) {
+                    if report.settings {
                         let s = tail_app::Settings::load();
                         update_settings(cx, |x| *x = s);
                     }
@@ -172,9 +172,9 @@ impl Render for BackupView {
             }));
             if let Some((_, b)) = &self.loaded {
                 let present = [
-                    b.profiles.as_ref().map(|p| format!("{} profile(s): {}", p.len(), p.keys().cloned().collect::<Vec<_>>().join(", "))),
+                    b.shared_settings().map(|_| if b.settings.is_some() { "shared settings".to_string() } else { "from an older version".to_string() }),
                     b.hosts.as_ref().map(|h| format!("{} hosts, {} snippets", h.hosts.len(), h.snippets.len())),
-                    b.layouts.as_ref().map(|l| format!("{} layouts", l.len())),
+                    Some(b.all_workspaces()).filter(|w| !w.is_empty()).map(|w| w.iter().map(|e| e.name.clone()).collect::<Vec<_>>().join(", ")),
                     b.known_hosts.as_ref().map(|k| format!("{} keys", k.lines().filter(|l| !l.trim().is_empty()).count())),
                     b.themes.as_ref().map(|t| format!("{} theme files", t.len())),
                 ];
@@ -195,7 +195,7 @@ impl Render for BackupView {
                         .when(self.im_secrets, |d| d.child(div().w(px(300.)).child(Input::new(&self.im_pw).small())));
                 }
                 v = v
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("Settings replace the settings of the same profile. Hosts, snippets, layouts and themes with the same name are replaced, others are added. Host keys are added if missing."))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child("Settings replace the current settings. Hosts, snippets and themes with the same name are replaced, others are added. Workspaces are added (\"Name (imported)\" if the name is taken). Host keys are added if missing."))
                     .child(h_flex().child(Button::new("do-import").primary().small().label("Import").on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))));
             }
             v
@@ -203,7 +203,7 @@ impl Render for BackupView {
 
         v_flex()
             .gap_3()
-            .child(div().text_sm().text_color(theme.muted_foreground).child("Move Tailpane to another PC or keep a backup: one .tailpane file with your settings, hosts, layouts and themes."))
+            .child(div().text_sm().text_color(theme.muted_foreground).child("Move Tailpane to another PC or keep a backup: one .tailpane file with your settings, hosts, workspaces and themes."))
             .child(export)
             .child(import)
             .when_some(self.message.clone(), |d, (m, err)| d.child(div().text_sm().text_color(if err { theme.danger } else { theme.foreground }).child(m)))
