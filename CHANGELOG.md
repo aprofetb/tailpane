@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (2026-11-16)
+
+- Floating copies open expanded over the grid; the new expand/shrink button (or a double-click on
+  the header) switches between that and the movable, resizable card.
+- Fix: the title bar buttons (pin, light/dark, tab position) did nothing until something in the
+  window had the keyboard focus (e.g. after a PiP window opened). Shortcuts and menu items had the
+  same problem; the window now keeps the focus inside the app when nothing else has it.
+
 ## 0.4.0 (2026-11-16)
 
 - Floating copy of a tab: a movable, resizable card over the grid with its own find, filter, wrap,

@@ -142,6 +142,9 @@ pub struct TailApp {
     main_window: AnyWindowHandle,
     /// Always-on-top state last applied to the main window.
     applied_on_top: bool,
+    /// Focus of the whole view: keyboard shortcuts and menu actions reach
+    /// the app's handlers only from inside it (see `keep_focus`).
+    focus: FocusHandle,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -226,6 +229,7 @@ impl TailApp {
             pips: Vec::new(),
             main_window: window.window_handle(),
             applied_on_top: false,
+            focus: cx.focus_handle(),
             _tasks: tasks,
             _subs: subs,
         };
@@ -888,7 +892,9 @@ impl TailApp {
         self.show_settings = false;
         let n = self.ws.floats.len() as f32;
         let rect = Rect { x: 48.0 + 28.0 * (n % 8.0), y: 36.0 + 28.0 * (n % 8.0), w: 680.0, h: 380.0 };
-        let fp = FloatPane { id: self.ws.next_extra_id(), session: id.clone(), rect, view: self.copy_prefs(id, cx) };
+        // Opens expanded (for a good look right now); the button in its header
+        // shrinks it to `rect`, a movable and resizable card.
+        let fp = FloatPane { id: self.ws.next_extra_id(), session: id.clone(), rect, expanded: true, view: self.copy_prefs(id, cx) };
         self.start_float(&fp, window, cx);
         if let Some(f) = self.floats.last() {
             f.view.focus_handle(cx).focus(window, cx);
@@ -935,6 +941,15 @@ impl TailApp {
         self.ws.floats.retain(|f| f.id != fid);
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// Expanded (fills the grid area) or the movable card size.
+    fn toggle_float_expanded(&mut self, fid: u64, cx: &mut Context<Self>) {
+        if let Some(f) = self.ws.floats.iter_mut().find(|f| f.id == fid) {
+            f.expanded = !f.expanded;
+            self.schedule_save(cx);
+            cx.notify();
+        }
     }
 
     /// Draws a floating card above the others.
@@ -1360,10 +1375,10 @@ impl TailApp {
                                     .when(!on_top, |b| b.ghost())
                                     .icon(Icon::empty().path(if on_top { "icons/pin.svg" } else { "icons/pin-off.svg" }))
                                     .tooltip(if on_top { "Always on top: on (Ctrl+Shift+A)" } else { "Keep this window on top of other apps (Ctrl+Shift+A)" })
-                                    .on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(ToggleAlwaysOnTop), cx)))
+                                    .on_click(cx.listener(|_, _, _, cx| toggle_on_top(cx)))
                             })
-                            .child(Button::new("tabpos").ghost().small().icon(if top_tabs { IconName::PanelLeft } else { IconName::PanelBottom }).tooltip(if top_tabs { "Show tabs on the left (Ctrl+Shift+B)" } else { "Show tabs on top (Ctrl+Shift+B)" }).on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(ToggleTabPosition), cx))))
-                            .child(Button::new("theme").ghost().small().icon(if dark { IconName::Sun } else { IconName::Moon }).tooltip("Toggle light/dark").on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(ToggleTheme), cx))))
+                            .child(Button::new("tabpos").ghost().small().icon(if top_tabs { IconName::PanelLeft } else { IconName::PanelBottom }).tooltip(if top_tabs { "Show tabs on the left (Ctrl+Shift+B)" } else { "Show tabs on top (Ctrl+Shift+B)" }).on_click(cx.listener(|_, _, _, cx| toggle_tab_position(cx))))
+                            .child(Button::new("theme").ghost().small().icon(if dark { IconName::Sun } else { IconName::Moon }).tooltip("Toggle light/dark").on_click(cx.listener(|_, _, _, cx| toggle_theme(cx))))
                             .child(Button::new("settings").ghost().small().icon(IconName::Settings).tooltip("Settings (Ctrl+,)").on_click(cx.listener(|this, _, w, cx| this.toggle_settings(w, cx)))),
                     ),
             )
@@ -1503,6 +1518,7 @@ impl TailApp {
             this.raise_float(fid, cx);
         };
         let n = 1_000_000 + fid as usize;
+        let expanded = f.expanded;
         let header = h_flex()
             .id(("float-header", fid as usize))
             .flex_none()
@@ -1514,15 +1530,27 @@ impl TailApp {
             .border_b_1()
             .border_color(theme.border)
             .text_xs()
-            .cursor_move()
+            .when(!expanded, |d| d.cursor_move())
             .child(Icon::empty().path("icons/app-window.svg").xsmall().text_color(theme.primary))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
             .when_some(status, |d, st| d.child(div().text_color(if st.is_problem() { theme.danger } else { theme.muted_foreground }).truncate().max_w(px(200.)).child(st.label())))
             .children(self.view_buttons(n, &live.view, &f.session, cx))
+            .child(
+                Button::new(("float-expand", fid as usize))
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::empty().path(if expanded { "icons/minimize-2.svg" } else { "icons/maximize-2.svg" }))
+                    .tooltip(if expanded { "Smaller card you can move and resize (double-click the header)" } else { "Expand over the whole grid (double-click the header)" })
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_float_expanded(fid, cx))),
+            )
             .child(Button::new(("float-pip", fid as usize)).xsmall().ghost().icon(Icon::empty().path("icons/picture-in-picture-2.svg")).tooltip("Pop out to a picture-in-picture window").on_click(cx.listener(move |this, _, _, cx| this.float_to_pip(fid, cx))))
             .child(Button::new(("float-close", fid as usize)).xsmall().ghost().icon(IconName::Close).tooltip("Close this floating copy (the tab stays open)").on_click(cx.listener(move |this, _, _, cx| this.close_float(fid, cx))))
-            .on_mouse_down(MouseButton::Left, cx.listener(grab))
-            .on_drag(FloatDrag { id: fid, resize: false }, |_, _, _, cx| cx.new(|_| EmptyGhost));
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.standard_click() && ev.click_count() == 2 {
+                    this.toggle_float_expanded(fid, cx);
+                }
+            }))
+            .when(!expanded, |d| d.on_mouse_down(MouseButton::Left, cx.listener(grab)).on_drag(FloatDrag { id: fid, resize: false }, |_, _, _, cx| cx.new(|_| EmptyGhost)));
         let corner = div()
             .id(("float-resize", fid as usize))
             .absolute()
@@ -1533,15 +1561,15 @@ impl TailApp {
             .child(div().absolute().right(px(3.)).bottom(px(3.)).size(px(6.)).border_r_2().border_b_2().border_color(theme.muted_foreground))
             .on_mouse_down(MouseButton::Left, cx.listener(grab))
             .on_drag(FloatDrag { id: fid, resize: true }, |_, _, _, cx| cx.new(|_| EmptyGhost));
+        // Expanded: a margin shows the grid behind, so it reads as a copy.
+        const MARGIN: f32 = 18.0;
         Some(
             v_flex()
                 .id(("float", fid as usize))
                 .occlude()
                 .absolute()
-                .left(px(rect.x))
-                .top(px(rect.y))
-                .w(px(rect.w))
-                .h(px(rect.h))
+                .when(expanded, |d| d.top(px(MARGIN)).left(px(MARGIN)).right(px(MARGIN)).bottom(px(MARGIN)))
+                .when(!expanded, |d| d.left(px(rect.x)).top(px(rect.y)).w(px(rect.w)).h(px(rect.h)))
                 .bg(theme.background)
                 .border_1()
                 .border_color(theme.primary.opacity(0.6))
@@ -1551,7 +1579,7 @@ impl TailApp {
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.raise_float(fid, cx)))
                 .child(header)
                 .child(div().flex_1().min_h_0().child(live.view.clone().cached(StyleRefinement::default().size_full())))
-                .child(corner)
+                .when(!expanded, |d| d.child(corner))
                 .into_any_element(),
         )
     }
@@ -1850,6 +1878,21 @@ impl TailApp {
     }
 }
 
+fn toggle_on_top(cx: &mut App) {
+    cx.update_global::<UiConfig, _>(|c, _| c.settings.always_on_top = !c.settings.always_on_top);
+}
+
+fn toggle_theme(cx: &mut App) {
+    let dark = crate::theme::is_dark(cx);
+    cx.update_global::<UiConfig, _>(|c, _| c.settings.theme = if dark { "light".into() } else { "dark".into() });
+}
+
+fn toggle_tab_position(cx: &mut App) {
+    cx.update_global::<UiConfig, _>(|c, _| {
+        c.settings.tab_position = if c.settings.tab_position == TabPosition::Top { TabPosition::Left } else { TabPosition::Top };
+    });
+}
+
 /// Open-file / remote / command items that target one pane.
 fn pane_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, pane: PaneId) -> PopupMenu {
     let (m1, m2, m3) = (me.clone(), me.clone(), me);
@@ -1960,7 +2003,9 @@ impl Render for TailApp {
                 .into_any_element()
         };
 
+        self.keep_focus(window, cx);
         v_flex()
+            .track_focus(&self.focus)
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -1983,17 +2028,10 @@ impl Render for TailApp {
                     this.add_session(s, None, w, cx);
                 }
             }))
-            .on_action(cx.listener(|_, _: &ToggleTabPosition, _, cx| {
-                cx.update_global::<UiConfig, _>(|c, _| {
-                    c.settings.tab_position = if c.settings.tab_position == TabPosition::Top { TabPosition::Left } else { TabPosition::Top };
-                });
-            }))
-            .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
-                let dark = crate::theme::is_dark(cx);
-                cx.update_global::<UiConfig, _>(|c, _| c.settings.theme = if dark { "light".into() } else { "dark".into() });
-            }))
+            .on_action(cx.listener(|_, _: &ToggleTabPosition, _, cx| toggle_tab_position(cx)))
+            .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| toggle_theme(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, w, cx| this.toggle_settings(w, cx)))
-            .on_action(cx.listener(|_, _: &ToggleAlwaysOnTop, _, cx| cx.update_global::<UiConfig, _>(|c, _| c.settings.always_on_top = !c.settings.always_on_top)))
+            .on_action(cx.listener(|_, _: &ToggleAlwaysOnTop, _, cx| toggle_on_top(cx)))
             .on_action(cx.listener(|this, _: &FloatTab, w, cx| {
                 if let Some(id) = this.active_session() {
                     this.open_float(&id, w, cx);
@@ -2049,6 +2087,23 @@ impl Render for TailApp {
 }
 
 impl TailApp {
+    /// Actions (shortcuts, menu items) start at the focused element and
+    /// bubble up; with the focus nowhere (e.g. after a dialog or a PiP window
+    /// took it) they would start at the window root and miss every handler
+    /// here. So when the focus is outside this view and no dialog is open,
+    /// take it back.
+    fn keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let f = self.focus.clone();
+        if f.contains_focused(window, cx) {
+            return;
+        }
+        window.defer(cx, move |window, cx| {
+            if !f.contains_focused(window, cx) && !window.has_active_dialog(cx) && !window.has_active_sheet(cx) {
+                f.focus(window, cx);
+            }
+        });
+    }
+
     pub fn focused_view(&self) -> Option<Entity<LogView>> {
         self.active_session().and_then(|id| self.live.get(&id).map(|l| l.view.clone()))
     }

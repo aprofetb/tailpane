@@ -10,8 +10,8 @@ A fast log tail viewer for Windows 11.
   full-height panes. A preview shows where it will land. Dividers are draggable; middle-click (or
   Ctrl+click) a divider to merge the two panes beside it (an empty pane just gives up its space; if
   both show a log you choose which one stays).
-- Floating copy of a tab (pane header button, tab menu, Ctrl+Shift+N): a card over the grid with its
-  own find, filter, wrap and zoom. Drag its header to move it, its corner to resize; several at once.
+- Floating copy of a tab (pane header button, tab menu, Ctrl+Shift+N): opens expanded over the grid,
+  with its own find, filter, wrap and zoom; shrink it to a card you can move and resize. Several at once.
 - Picture in picture (pane header button, tab menu, Ctrl+Shift+P): a small window that stays on top
   of every app, to keep an eye on one log while you work elsewhere. Details below.
 - Keep the main window on top of other apps: title bar pin (Ctrl+Shift+A).
@@ -89,9 +89,11 @@ Both are extra views of a tab: the log is read once, however many views show it.
 is not affected, and a log shown in a floating copy or PiP window counts as seen while that view
 follows the end.
 
-**Floating copy**: a card drawn over the grid, with the same buttons as a pane (follow, find, filter,
-wrap, zoom, info). Drag its header to move it and its bottom-right corner to resize it; click it to
-bring it to the front. The PiP button on the card turns it into a PiP window with the same filter.
+**Floating copy**: drawn over the grid, with the same buttons as a pane (follow, find, filter, wrap,
+zoom, info). It opens expanded (the whole grid area, with a margin) for a good look right now. The
+expand/shrink button, or a double-click on its header, switches to a card: drag its header to move it
+and its bottom-right corner to resize it; click it to bring it to the front. The PiP button turns it
+into a PiP window with the same filter.
 
 **Picture in picture**: a borderless window that stays above all apps and has no taskbar button. Drag
 its header to move it, drag an edge to resize it. Header buttons: follow, filter (click again to fold

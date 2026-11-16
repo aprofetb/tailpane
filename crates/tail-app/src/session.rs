@@ -146,7 +146,11 @@ pub struct Rect {
 pub struct FloatPane {
     pub id: u64,
     pub session: SessionId,
+    /// Position and size when not expanded.
     pub rect: Rect,
+    /// Fills the grid area (with a small margin) instead of `rect`.
+    #[serde(default)]
+    pub expanded: bool,
     #[serde(default)]
     pub view: ViewPrefs,
 }
@@ -307,7 +311,7 @@ mod tests {
         let mut w = Workspace::default();
         let a = w.add(Session::new(SourceSpec::Command { command_line: "a".into() }));
         let b = w.add(Session::new(SourceSpec::Command { command_line: "b".into() }));
-        w.floats.push(FloatPane { id: 1, session: a.clone(), rect: Rect { x: 1.0, y: 2.0, w: 300.0, h: 200.0 }, view: ViewPrefs::default() });
+        w.floats.push(FloatPane { id: 1, session: a.clone(), rect: Rect { x: 1.0, y: 2.0, w: 300.0, h: 200.0 }, expanded: true, view: ViewPrefs::default() });
         w.pips.push(PipPane { id: 2, session: a.clone(), rect: None, opacity: 0.8, flash: true, flash_on: FlashOn::Shown, view: ViewPrefs { filter: Some("ERROR".into()), ..Default::default() } });
         w.pips.push(PipPane { id: 3, session: b.clone(), rect: None, opacity: 1.0, flash: false, flash_on: FlashOn::AnyLine, view: ViewPrefs::default() });
         assert_eq!(w.next_extra_id(), 4);
