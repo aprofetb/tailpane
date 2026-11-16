@@ -13,7 +13,7 @@ use tail_app::{HighlightRule, InitialLoad, Settings, TabPosition};
 use crate::app::TailApp;
 use crate::live::{UiConfig, update_settings};
 
-const SECTIONS: [&str; 8] = ["Appearance", "Themes", "Reading", "Behaviour", "Highlighting", "Remote", "Import / Export", "About"];
+const SECTIONS: [&str; 9] = ["Appearance", "Themes", "Reading", "Behaviour", "Profiles", "Highlighting", "Remote", "Import / Export", "About"];
 const COLORS: [&str; 11] = ["error", "warning", "info", "success", "muted", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"];
 
 struct RuleInputs {
@@ -33,6 +33,7 @@ pub struct SettingsView {
     section: usize,
     theme_editor: Option<Entity<crate::theme_editor::ThemeEditor>>,
     backup: Option<Entity<crate::backup_view::BackupView>>,
+    profiles: Option<Entity<crate::profiles_view::ProfilesView>>,
     font: Entity<InputState>,
     font_size: Entity<InputState>,
     line_height: Entity<InputState>,
@@ -68,6 +69,7 @@ impl SettingsView {
             section: 0,
             theme_editor: None,
             backup: None,
+            profiles: None,
             font: mk(s.font_family.clone(), window, cx),
             font_size: mk(s.font_size.to_string(), window, cx),
             line_height: mk(s.line_height.to_string(), window, cx),
@@ -245,6 +247,7 @@ impl SettingsView {
         self.section = i;
         match SECTIONS[i] {
             "Themes" if self.theme_editor.is_none() => self.theme_editor = Some(cx.new(|cx| crate::theme_editor::ThemeEditor::new(window, cx))),
+            "Profiles" if self.profiles.is_none() => self.profiles = Some(cx.new(|cx| crate::profiles_view::ProfilesView::new(window, cx))),
             "Import / Export" if self.backup.is_none() => {
                 let app = self.app.clone();
                 self.backup = Some(cx.new(|cx| crate::backup_view::BackupView::new(app, window, cx)));
@@ -304,6 +307,7 @@ impl Render for SettingsView {
                     .child(row("Tab width", None, div().w(px(90.)).child(Input::new(&self.tab_width).small()), cx))
                     .child(row("Vertical tab list width", None, div().w(px(90.)).child(Input::new(&self.sidebar_width).small()), cx))
                     .child(row("Status bar", None, check("status", s.show_status_bar, |s, v| s.show_status_bar = v), cx))
+                    .child(row("Labels on pane buttons", Some("Show text next to the icons in pane headers (Follow, Find, Filter, Wrap…)."), check("btnlabels", s.pane_button_labels, |s, v| s.pane_button_labels = v), cx))
                     .into_any_element()
             }
             "Themes" => match &self.theme_editor {
@@ -334,22 +338,6 @@ impl Render for SettingsView {
                     .child(row("Follow new lines when opening", Some("Scroll stays at the end until you scroll up."), check("follow", s.follow_on_open, |s, v| s.follow_on_open = v), cx))
                     .child(row("Restore tabs and grid on start", None, check("restore", s.restore_session, |s, v| s.restore_session = v), cx))
                     .child(row("Open at startup", None, chips("startup", layouts, &s.startup_layout, |s, v| s.startup_layout = v), cx))
-                    .child({
-                        let state = tail_app::profiles::AppState::load();
-                        let mut opts: Vec<(Option<String>, SharedString)> = vec![(None, "Last used".into())];
-                        opts.extend(tail_app::profiles::list().into_iter().map(|n| (Some(n.clone()), n.into())));
-                        let mut r = h_flex().gap_1().flex_wrap().justify_end().max_w(px(520.));
-                        for (i, (v, label)) in opts.into_iter().enumerate() {
-                            let sel = v == state.startup_profile;
-                            r = r.child(Button::new(("sprof", i)).small().when(sel, |b| b.primary()).when(!sel, |b| b.outline()).label(label).on_click(cx.listener(move |_, _, _, cx| {
-                                let mut st = tail_app::profiles::AppState::load();
-                                st.startup_profile = v.clone();
-                                let _ = st.save();
-                                cx.notify();
-                            })));
-                        }
-                        row("Startup profile", Some("Opened when no Tailpane window is running. With one running, a new launch asks which profile to open."), r, cx)
-                    })
                     .child(row("Recent files kept", None, div().w(px(90.)).child(Input::new(&self.recent_limit).small()), cx))
                     .child(row("Clear recent files", None, Button::new("clear-recent").small().outline().label("Clear").on_click(|_, _, cx| update_settings(cx, |s| s.recent_files.clear())), cx))
                     .into_any_element()
@@ -470,6 +458,10 @@ impl Render for SettingsView {
                     })))
                     .into_any_element()
             }
+            "Profiles" => match &self.profiles {
+                Some(p) => p.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             "Import / Export" => match &self.backup {
                 Some(b) => b.clone().into_any_element(),
                 None => div().into_any_element(),

@@ -1089,6 +1089,11 @@ impl TailApp {
             let follow = live.map(|l| l.view.read(cx).follow).unwrap_or(false);
             let wrap_on = live.map(|l| l.view.read(cx).wrap(cx)).unwrap_or(false);
             let zoom = live.map(|l| l.view.read(cx).zoom).unwrap_or(1.0);
+            let find_on = live.map(|l| l.view.read(cx).find_open()).unwrap_or(false);
+            let filter_on = live.map(|l| l.view.read(cx).filter_open()).unwrap_or(false);
+            let labels = cx.global::<UiConfig>().settings.pane_button_labels;
+            // Icon button that optionally shows its label too.
+            let lb = move |b: Button, text: &'static str| if labels { b.label(text) } else { b };
             let view = live.map(|l| l.view.clone());
             let drag = session.map(|id| DraggedTab { id: id.clone(), title: title.clone() });
             h_flex()
@@ -1109,23 +1114,21 @@ impl TailApp {
                     let v1 = v.clone();
                     let v2 = v.clone();
                     let v3 = v.clone();
-                    d.child(Button::new(("follow", pane as usize)).xsmall().when(follow, |b| b.primary()).when(!follow, |b| b.ghost()).icon(IconName::ArrowDown).tooltip(if follow { "Following new lines (click to pause)" } else { "Paused — click to follow (End)" }).on_click(cx.listener(move |_, _, _, cx| {
+                    d.child(lb(Button::new(("follow", pane as usize)).xsmall().when(follow, |b| b.primary()).when(!follow, |b| b.ghost()).icon(IconName::ArrowDown), "Follow").tooltip(if follow { "Following new lines (click to pause)" } else { "Paused — click to follow (End)" }).on_click(cx.listener(move |_, _, _, cx| {
                         v1.update(cx, |v, cx| {
                             let f = !v.follow;
                             v.set_follow(f, cx)
                         });
                     })))
-                    .child(Button::new(("find", pane as usize)).xsmall().ghost().icon(IconName::Search).tooltip("Find (Ctrl+F)").on_click(cx.listener(move |_, _, w, cx| {
-                        v2.focus_handle(cx).focus(w, cx);
-                        w.dispatch_action(Box::new(Find), cx);
+                    .child(lb(Button::new(("find", pane as usize)).xsmall().when(find_on, |b| b.primary()).when(!find_on, |b| b.ghost()).icon(IconName::Search), "Find").tooltip("Find (Ctrl+F, F3 next, Esc closes)").on_click(cx.listener(move |_, _, w, cx| {
+                        v2.update(cx, |v, cx| v.toggle_find_bar(w, cx));
                     })))
-                    .child(Button::new(("filter", pane as usize)).xsmall().ghost().icon(IconName::Eye).tooltip("Show or hide lines matching text or a regex (Ctrl+Shift+F)").on_click(cx.listener(move |_, _, w, cx| {
-                        v3.focus_handle(cx).focus(w, cx);
-                        w.dispatch_action(Box::new(ToggleFilter), cx);
+                    .child(lb(Button::new(("filter", pane as usize)).xsmall().when(filter_on, |b| b.primary()).when(!filter_on, |b| b.ghost()).icon(IconName::Eye), "Filter").tooltip("Show or hide lines matching text or a regex (Ctrl+Shift+F, Esc closes)").on_click(cx.listener(move |_, _, w, cx| {
+                        v3.update(cx, |v, cx| v.toggle_filter_bar(w, cx));
                     })))
                     .child({
                         let v4 = v.clone();
-                        Button::new(("wrap", pane as usize)).xsmall().when(wrap_on, |b| b.primary()).when(!wrap_on, |b| b.ghost()).label("Wrap").tooltip("Wrap long lines in this pane (Alt+Z)").on_click(cx.listener(move |_, _, _, cx| {
+                        lb(Button::new(("wrap", pane as usize)).xsmall().when(wrap_on, |b| b.primary()).when(!wrap_on, |b| b.ghost()).icon(Icon::empty().path("icons/wrap-text.svg")), "Wrap").tooltip("Wrap long lines in this pane (Alt+Z)").on_click(cx.listener(move |_, _, _, cx| {
                             v4.update(cx, |v, cx| v.toggle_wrap(cx));
                         }))
                     })
@@ -1149,14 +1152,14 @@ impl TailApp {
                     })
                 })
                 .when_some(session.cloned(), |d, id| {
-                    d.child(Button::new(("info", pane as usize)).xsmall().ghost().icon(IconName::Info).tooltip("Session info: host, command, file… (Ctrl+I)").on_click(cx.listener(move |this, _, w, cx| crate::info::open(this, id.clone(), w, cx))))
+                    d.child(lb(Button::new(("info", pane as usize)).xsmall().ghost().icon(IconName::Info), "Info").tooltip("Session info: host, command, file… (Ctrl+I)").on_click(cx.listener(move |this, _, w, cx| crate::info::open(this, id.clone(), w, cx))))
                 })
                 .when(session.is_some(), |d| d.child(self.pane_open_menu(pane, true, cx)))
-                .child(Button::new(("split-r", pane as usize)).xsmall().ghost().icon(IconName::PanelRight).tooltip("Split right").on_click(cx.listener(move |this, _, _, cx| {
+                .child(lb(Button::new(("split-r", pane as usize)).xsmall().ghost().icon(IconName::PanelRight), "Split right").tooltip("Split right").on_click(cx.listener(move |this, _, _, cx| {
                     this.focused_pane = pane;
                     this.split_focused(DropZone::Right, cx);
                 })))
-                .child(Button::new(("split-d", pane as usize)).xsmall().ghost().icon(IconName::PanelBottom).tooltip("Split down").on_click(cx.listener(move |this, _, _, cx| {
+                .child(lb(Button::new(("split-d", pane as usize)).xsmall().ghost().icon(IconName::PanelBottom), "Split down").tooltip("Split down").on_click(cx.listener(move |this, _, _, cx| {
                     this.focused_pane = pane;
                     this.split_focused(DropZone::Bottom, cx);
                 })))
@@ -1333,7 +1336,8 @@ impl TailApp {
             .map(|s| (s.id.clone(), self.title_of(s)))
             .collect();
         let b = Button::new(("open-here", pane as usize)).xsmall();
-        let b = if replace { b.ghost().icon(IconName::Replace).tooltip("Show something else in this pane") } else { b.outline().label("Show a tab").icon(IconName::ChevronDown) };
+        let labels = cx.global::<UiConfig>().settings.pane_button_labels;
+        let b = if replace { b.ghost().icon(IconName::Replace).when(labels, |b| b.label("Replace")).tooltip("Show something else in this pane") } else { b.outline().label("Show a tab").icon(IconName::ChevronDown) };
         b.dropdown_menu(move |menu, _, _| {
             let mut m = pane_menu_items(menu, me.clone(), pane);
             if !tabs.is_empty() {

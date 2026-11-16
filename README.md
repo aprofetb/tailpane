@@ -43,6 +43,8 @@ are shared. Data from before profiles existed is the `Default` profile.
 - `tailpane.exe --profile Prod [files…]` opens that profile directly (creating it if needed); if it is
   already open, the files are handed to that window.
 - The title bar shows the profile name (except for Default).
+- Settings › Profiles lists all profiles: open or switch to one, create, duplicate (settings and
+  tabs), rename, delete, and choose the startup profile. Open profiles cannot be renamed or deleted.
 
 ## Keyboard
 
@@ -55,7 +57,7 @@ are shared. Data from before profiles existed is the `Default` profile.
 | Ctrl+Shift+B | Tabs on top / on the left |
 | Ctrl+, | Settings |
 | Ctrl+F, F3, Shift+F3, Esc | Find, next, previous, close bars / clear selection |
-| Ctrl+Shift+F or Ctrl+L | Filter (show / hide lines) |
+| Ctrl+Shift+F or Ctrl+L | Open the filter (show / hide lines); Esc closes it |
 | End, Home, PgUp/PgDn, Up/Down | Follow end, top, page, line |
 | Ctrl+G | Go to line |
 | Ctrl+I | Session info for the focused pane (also the (i) button in each pane header) |
@@ -122,7 +124,8 @@ Leaving the screen without saving restores the selected theme.
 
 ## tail-bench
 
-`targetelease	ail-bench.exe` generates test logs and measures the engine:
+`target
+elease	ail-bench.exe` generates test logs and measures the engine:
 
 | Command | What it does |
 |---|---|

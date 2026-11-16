@@ -313,12 +313,41 @@ impl LogView {
         self.find_changed(cx);
     }
 
+    /// Ctrl+Shift+F: opens the filter, or moves to it if already open
+    /// (Esc closes it).
     fn on_toggle_filter(&mut self, _: &ToggleFilter, window: &mut Window, cx: &mut Context<Self>) {
-        if self.filter.is_some() {
-            self.close_filter(cx);
-            return;
+        match &self.filter {
+            Some(f) => f.include.update(cx, |s, cx| s.focus(window, cx)),
+            None => self.open_filter(None, window, cx),
         }
-        self.open_filter(None, window, cx);
+    }
+
+    /// The header's eye button: opens or closes the filter.
+    pub fn toggle_filter_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter.is_some() {
+            self.close_filter(window, cx);
+        } else {
+            self.open_filter(None, window, cx);
+        }
+    }
+
+    /// The header's magnifier button: opens or closes the find bar.
+    pub fn toggle_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.find.take() {
+            f.cancel.store(true, Ordering::Relaxed);
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else {
+            self.on_find(&Find, window, cx);
+        }
+    }
+
+    pub fn find_open(&self) -> bool {
+        self.find.is_some()
+    }
+
+    pub fn filter_open(&self) -> bool {
+        self.filter.is_some()
     }
 
     /// Opens the filter bar, optionally with an initial include text.
@@ -344,7 +373,7 @@ impl LogView {
         cx.notify();
     }
 
-    fn close_filter(&mut self, cx: &mut Context<Self>) {
+    fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Keep the selected/current line in view when the filter goes away.
         let anchor = self.sel.map(|s| s.line_range().1).or_else(|| self.lines_for_rows(self.top, 1).first().copied());
         self.filter = None;
@@ -354,6 +383,8 @@ impl LogView {
             self.reveal_line(l, cx);
         }
         cx.emit(LogViewEvent::FilterChanged(None));
+        // The filter input had the focus and is gone: give it back to the view.
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -407,7 +438,7 @@ impl LogView {
         } else if self.sel.is_some() {
             self.sel = None;
         } else if self.filter.is_some() {
-            self.close_filter(cx);
+            self.close_filter(window, cx);
         }
         self.focus.focus(window, cx);
         cx.notify();
@@ -1131,6 +1162,6 @@ impl LogView {
             .child(toggle_button("flt-case", "Aa", "Match case", f.opts.case_sensitive, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_filter_opt(0, cx))))
             .child(toggle_button("flt-re", ".*", "Regular expression", f.opts.regex, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_filter_opt(1, cx))))
             .when_some(f.error.clone().map(|e| e.to_string()).or(progress), |d, m| d.child(div().px_1().text_xs().text_color(theme.muted_foreground).child(m)))
-            .child(Button::new("flt-close").xsmall().ghost().icon(IconName::Close).tooltip("Remove filter").on_click(cx.listener(|this, _, _, cx| this.close_filter(cx))))
+            .child(Button::new("flt-close").xsmall().ghost().icon(IconName::Close).tooltip("Remove filter").on_click(cx.listener(|this, _, w, cx| this.close_filter(w, cx))))
     }
 }

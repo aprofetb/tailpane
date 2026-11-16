@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 (2026-11-15)
+
+- Settings › Profiles: open, create, duplicate (settings and tabs), rename, delete profiles; startup
+  profile moved here. Rename/delete are refused while a profile is open.
+- Ctrl+Shift+F only opens the filter (or moves to it); Esc closes it. Closing the filter keeps the
+  keyboard focus in the pane.
+- Find, Filter and Wrap buttons are highlighted while active; Wrap uses an icon.
+- Appearance › Labels on pane buttons (off by default) shows text next to header icons.
+
 ## 0.3.0 (2026-11-15)
 
 - Theme editor (Settings › Themes): live preview, save as theme file, edit or delete user themes;

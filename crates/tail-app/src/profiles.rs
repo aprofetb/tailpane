@@ -89,6 +89,81 @@ pub fn create(name: &str, copy_settings_from: Option<&str>) -> anyhow::Result<()
     Ok(())
 }
 
+/// Copies a profile's settings and open tabs into a new profile.
+pub fn duplicate(from: &str, to: &str) -> anyhow::Result<()> {
+    create(to, Some(from))?;
+    let src = crate::paths::profile_dir(from).join("workspace.json");
+    if src.exists() {
+        std::fs::copy(src, crate::paths::profile_dir(to).join("workspace.json"))?;
+    }
+    Ok(())
+}
+
+/// Renames a profile (its folder and display name). The caller must make
+/// sure it is not running.
+pub fn rename(from: &str, to: &str) -> anyhow::Result<()> {
+    if from == DEFAULT {
+        anyhow::bail!("the Default profile cannot be renamed");
+    }
+    let old = crate::paths::profile_dir(from);
+    let new = crate::paths::profile_dir(to);
+    if !old.is_dir() {
+        anyhow::bail!("profile \"{from}\" not found");
+    }
+    // Case-only renames map to the same folder on Windows.
+    let same = old.to_string_lossy().to_lowercase() == new.to_string_lossy().to_lowercase();
+    if same && old != new {
+        // Go through a temporary name so the folder's case changes too.
+        let tmp = old.with_extension("renaming");
+        std::fs::rename(&old, &tmp)?;
+        std::fs::rename(&tmp, &new)?;
+    } else if !same {
+        if new.exists() {
+            anyhow::bail!("a profile named \"{to}\" already exists");
+        }
+        std::fs::rename(&old, &new)?;
+    }
+    crate::store::save(&new.join("profile.json"), &ProfileInfo { name: to.to_string() })?;
+    let mut st = AppState::load();
+    let fix = |v: &mut Option<String>| {
+        if v.as_deref() == Some(from) {
+            *v = Some(to.to_string());
+        }
+    };
+    fix(&mut st.last_profile);
+    fix(&mut st.startup_profile);
+    st.save()
+}
+
+/// Deletes a profile's settings and workspace. The caller must make sure it
+/// is not running.
+pub fn delete(name: &str) -> anyhow::Result<()> {
+    if name == DEFAULT {
+        anyhow::bail!("the Default profile cannot be deleted");
+    }
+    let dir = crate::paths::profile_dir(name);
+    if dir.is_dir() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    let mut st = AppState::load();
+    if st.last_profile.as_deref() == Some(name) {
+        st.last_profile = Some(DEFAULT.into());
+    }
+    if st.startup_profile.as_deref() == Some(name) {
+        st.startup_profile = None;
+    }
+    st.save()
+}
+
+/// Checks a new name for an existing profile (allows a case-only change).
+pub fn validate_rename(from: &str, to: &str) -> Result<String, String> {
+    let n = to.trim();
+    if n.eq_ignore_ascii_case(from) && n != from && !n.is_empty() {
+        return Ok(n.to_string());
+    }
+    validate_name(n)
+}
+
 /// Moves settings and workspace from the pre-profiles layout (files at the
 /// top of the config folder) into the `Default` profile, once.
 pub fn migrate_legacy() {
@@ -129,6 +204,36 @@ mod tests {
             assert!(validate_name("prod").is_err(), "names are unique ignoring case");
             assert!(validate_name("  ").is_err());
             assert_eq!(validate_name(" Staging ").unwrap(), "Staging");
+        });
+    }
+
+    #[test]
+    fn duplicate_rename_delete() {
+        with_home(|home| {
+            migrate_legacy();
+            create("Test", None).unwrap();
+            std::fs::write(home.join("profiles/Test/workspace.json"), r#"{"sessions":[]}"#).unwrap();
+            std::fs::write(home.join("profiles/Test/settings.json"), r#"{"theme":"dark"}"#).unwrap();
+            AppState { last_profile: Some("Test".into()), startup_profile: Some("Test".into()) }.save().unwrap();
+
+            duplicate("Test", "Test copy").unwrap();
+            assert!(home.join("profiles/Test copy/workspace.json").exists());
+            assert!(std::fs::read_to_string(home.join("profiles/Test copy/settings.json")).unwrap().contains("dark"));
+
+            rename("Test", "QA").unwrap();
+            assert!(list().contains(&"QA".to_string()) && !list().contains(&"Test".to_string()));
+            let st = AppState::load();
+            assert_eq!((st.last_profile.as_deref(), st.startup_profile.as_deref()), (Some("QA"), Some("QA")));
+            rename("QA", "qa").unwrap();
+            assert!(list().contains(&"qa".to_string()), "case-only rename");
+            assert_eq!(validate_rename("qa", "QA").unwrap(), "QA");
+            assert!(validate_rename("qa", "Test copy").is_err());
+
+            delete("qa").unwrap();
+            assert!(!list().contains(&"qa".to_string()));
+            let st = AppState::load();
+            assert_eq!((st.last_profile.as_deref(), st.startup_profile.as_deref()), (Some(DEFAULT), None));
+            assert!(delete(DEFAULT).is_err() && rename(DEFAULT, "x").is_err());
         });
     }
 

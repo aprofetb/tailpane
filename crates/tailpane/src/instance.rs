@@ -116,6 +116,12 @@ pub fn acquire(_: &str) -> Option<flume::Receiver<Vec<PathBuf>>> {
     Some(rx)
 }
 
+/// Starts Tailpane for a specific profile in a new process.
+pub fn launch_profile(name: &str) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    std::process::Command::new(exe).arg("--profile").arg(name).spawn().map(|_| ())
+}
+
 /// Starts another Tailpane process; since this one is running, it asks
 /// which profile to open.
 pub fn launch_another() {

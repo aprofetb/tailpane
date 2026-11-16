@@ -64,6 +64,8 @@ pub struct Settings {
     pub wrap_lines: bool,
     pub tab_width: u8,
     pub show_status_bar: bool,
+    /// Text next to the icons in pane headers.
+    pub pane_button_labels: bool,
 
     // Reading
     pub poll_interval_ms: u64,
@@ -106,6 +108,7 @@ impl Default for Settings {
             wrap_lines: false,
             tab_width: 4,
             show_status_bar: true,
+            pane_button_labels: false,
             poll_interval_ms: 250,
             hidden_poll_interval_ms: 1000,
             ui_refresh_ms: 100,

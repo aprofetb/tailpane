@@ -11,6 +11,7 @@ mod instance;
 mod live;
 mod logview;
 mod picker;
+mod profiles_view;
 mod selection;
 mod settings_view;
 mod theme;
@@ -43,6 +44,26 @@ pub static RENDERS_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 pub static RENDERS_VIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static RENDER_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static VIEW_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The kit's icons plus Tailpane's own (`icons/wrap-text.svg`).
+struct TailAssets;
+
+impl AssetSource for TailAssets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match path {
+            "icons/wrap-text.svg" => Ok(Some(std::borrow::Cow::Borrowed(include_bytes!("../assets/icons/wrap-text.svg")))),
+            _ => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        let mut v = gpui_kit::assets::Assets.list(path)?;
+        if "icons/wrap-text.svg".starts_with(path) {
+            v.push("icons/wrap-text.svg".into());
+        }
+        Ok(v)
+    }
+}
 
 /// `tailpane.exe [--profile NAME] [files...]`
 fn parse_args() -> (Option<String>, Vec<PathBuf>) {
@@ -90,7 +111,7 @@ fn main() {
     }
 
     trace("instance checked");
-    let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let application = gpui_kit::application().with_assets(TailAssets);
     trace("platform created");
     application.run(move |cx: &mut App| {
         trace("app run");
