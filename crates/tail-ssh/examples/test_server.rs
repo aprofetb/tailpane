@@ -1,7 +1,8 @@
 //! Local SSH server for manual UI testing (NOT for real use).
-//! Listens on 127.0.0.1:2222, user "tester", password "pw" (or the test key).
+//! Listens on 127.0.0.1:<port> (default 2299; pass a port as the first argument),
+//! user "tester", password "pw" (or the test key).
 //! Any command prints "[command] line N" every 200 ms; "exit N" exits with N.
-//! Run: cargo run -p tail-ssh --example test_server
+//! Run: cargo run -p tail-ssh --example test_server [port]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -79,7 +80,8 @@ async fn main() {
     let client_key = russh::keys::load_public_key(fixture("client_ed25519.pub")).unwrap();
     let mut srv = TestServer { client_key, commands: Arc::new(Mutex::new(Vec::new())), handles: Arc::new(Mutex::new(Vec::new())) };
     let config = Arc::new(server::Config { keys: vec![host_key], ..Default::default() });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:2222").await.unwrap();
-    println!("test SSH server on 127.0.0.1:2222 (user tester / password pw)");
+    let port: u16 = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(2299);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap_or_else(|e| panic!("cannot listen on 127.0.0.1:{port}: {e}"));
+    println!("test SSH server on 127.0.0.1:{port} (user tester / password pw)");
     srv.run_on_socket(config, &listener).await.unwrap();
 }

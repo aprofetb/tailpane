@@ -72,6 +72,8 @@ struct Live {
     last_abs: u64,
     /// Whether the source currently polls at the on-screen rate.
     fast_poll: Option<bool>,
+    /// Local time the tab was opened (or last restarted).
+    opened_at: String,
     _sub: Subscription,
 }
 
@@ -229,7 +231,7 @@ impl TailApp {
             }
         });
         let epoch = source.snapshot().reset_epoch;
-        self.live.insert(id, Live { source, _feed: feed, view, seen: 0, ready: false, unread: 0, epoch, version: u64::MAX, last_abs: 0, fast_poll: None, _sub: sub });
+        self.live.insert(id, Live { source, _feed: feed, view, seen: 0, ready: false, unread: 0, epoch, version: u64::MAX, last_abs: 0, fast_poll: None, opened_at: tail_core::time::local_hms(), _sub: sub });
         self.engine.kick();
     }
 
@@ -738,7 +740,8 @@ impl TailApp {
                     .separator()
                     .item(mk("Rename…", |this, id, w, cx| crate::dialogs::rename_tab(this, id.clone(), w, cx)))
                     .item(mk("Encoding…", |this, id, w, cx| crate::dialogs::choose_encoding(this, id.clone(), w, cx)))
-                    .item(mk("Restart / reconnect", |this, id, w, cx| this.restart_session(id, w, cx)));
+                    .item(mk("Restart / reconnect", |this, id, w, cx| this.restart_session(id, w, cx)))
+                    .item(mk("Info…", |this, id, w, cx| crate::info::open(this, id.clone(), w, cx)));
                 if path_for_menu.is_some() {
                     m = m
                         .item(mk("Copy path", |this, id, _, cx| {
@@ -1119,6 +1122,9 @@ impl TailApp {
                         }))
                     })
                 })
+                .when_some(session.cloned(), |d, id| {
+                    d.child(Button::new(("info", pane as usize)).xsmall().ghost().icon(IconName::Info).tooltip("Session info: host, command, file… (Ctrl+I)").on_click(cx.listener(move |this, _, w, cx| crate::info::open(this, id.clone(), w, cx))))
+                })
                 .when(session.is_some(), |d| d.child(self.pane_open_menu(pane, true, cx)))
                 .child(Button::new(("split-r", pane as usize)).xsmall().ghost().icon(IconName::PanelRight).tooltip("Split right").on_click(cx.listener(move |this, _, _, cx| {
                     this.focused_pane = pane;
@@ -1467,6 +1473,11 @@ impl Render for TailApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &GoToLine, w, cx| crate::dialogs::go_to_line(this, w, cx)))
+            .on_action(cx.listener(|this, _: &SessionInfo, w, cx| {
+                if let Some(id) = this.active_session() {
+                    crate::info::open(this, id, w, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Quit, _, cx| {
                 this.save_now();
                 cx.quit();
@@ -1492,6 +1503,38 @@ impl TailApp {
     pub fn focused_view(&self) -> Option<Entity<LogView>> {
         self.active_session().and_then(|id| self.live.get(&id).map(|l| l.view.clone()))
     }
+    /// Data for the session info dialog.
+    pub fn info_data(&self, id: &SessionId, cx: &App) -> Option<crate::info::InfoData> {
+        let s = self.ws.session(id)?.clone();
+        let l = self.live.get(id);
+        let settings = &cx.global::<UiConfig>().settings;
+        let (follow, wrap, zoom, filtered_rows) = match l {
+            Some(l) => {
+                let v = l.view.read(cx);
+                let snap = l.source.snapshot();
+                (v.follow, v.wrap(cx), v.zoom, v.filter_progress(&snap).map(|f| f.0))
+            }
+            None => (false, false, 1.0, None),
+        };
+        let host = match &s.spec {
+            SourceSpec::Ssh { host_id, .. } => self.hosts.host(host_id).cloned(),
+            _ => None,
+        };
+        Some(crate::info::InfoData {
+            title: self.title_of(&s),
+            snapshot: l.map(|l| l.source.snapshot()),
+            opened_at: l.map(|l| l.opened_at.clone()).unwrap_or_else(|| "not running".into()),
+            follow,
+            wrap,
+            zoom,
+            filtered_rows,
+            host,
+            spool_cap_mb: settings.stream_buffer_mb,
+            poll_ms: settings.poll_interval_ms,
+            session: s,
+        })
+    }
+
     pub fn session_title(&self, id: &SessionId) -> String {
         self.ws.session(id).map(|s| self.title_of(s)).unwrap_or_default()
     }

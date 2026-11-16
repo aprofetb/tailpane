@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 (2026-11-15)
+
+- Session info dialog: (i) button in each pane header, tab menu › Info…, Ctrl+I. Shows the file path
+  and size, or the SSH host, user, auth method, snippet, parameters, exact command and reconnect
+  command; live status, lines and size; copy buttons; Reveal in Explorer for files.
+- The local test SSH server listens on port 2299 by default (port configurable).
+
 ## 0.2.0 (2026-11-15)
 
 - Profiles: separate tabs, grid and settings per profile, one window per profile running side by side;

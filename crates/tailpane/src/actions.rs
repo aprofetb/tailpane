@@ -45,6 +45,7 @@ gpui_kit::actions!(
         ZoomReset,
         ScrollLineStart,
         OpenProfile,
+        SessionInfo,
     ]
 );
 
@@ -94,5 +95,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl--", ZoomOut, Some(LOG_CTX)),
         KeyBinding::new("ctrl-0", ZoomReset, Some(LOG_CTX)),
         KeyBinding::new("shift-home", ScrollLineStart, Some(LOG_CTX)),
+        KeyBinding::new("ctrl-i", SessionInfo, None),
     ]);
 }

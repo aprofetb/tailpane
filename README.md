@@ -20,6 +20,8 @@ A fast log tail viewer for Windows 11.
 - Per pane: wrap long lines, text zoom (+/-), horizontal scrollbar, and a menu to open a file, a
   remote log or a command directly into that pane (or show another tab there).
 - Profiles (e.g. Test and Prod), each with its own tabs, grid and settings, running side by side.
+- Session info per pane (the (i) button): file path and size, or SSH host, user, auth method, snippet,
+  parameters and the exact command run (and the reconnect variant), with copy buttons.
 
 ## Run
 
@@ -53,6 +55,7 @@ are shared. Data from before profiles existed is the `Default` profile.
 | Ctrl+Shift+F or Ctrl+L | Filter (show / hide lines) |
 | End, Home, PgUp/PgDn, Up/Down | Follow end, top, page, line |
 | Ctrl+G | Go to line |
+| Ctrl+I | Session info for the focused pane (also the (i) button in each pane header) |
 | Ctrl+C, Ctrl+A | Copy selection, select all |
 | Alt+Z | Wrap long lines in this pane |
 | Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+wheel | Zoom this pane in / out / reset |

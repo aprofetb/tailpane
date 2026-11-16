@@ -5,6 +5,7 @@ mod actions;
 mod app;
 mod dialogs;
 mod highlight;
+mod info;
 mod instance;
 mod live;
 mod logview;

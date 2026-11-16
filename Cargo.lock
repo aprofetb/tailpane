@@ -7139,7 +7139,7 @@ dependencies = [
 
 [[package]]
 name = "tail-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "regex",
@@ -7152,7 +7152,7 @@ dependencies = [
 
 [[package]]
 name = "tail-bench"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "tail-core",
@@ -7160,7 +7160,7 @@ dependencies = [
 
 [[package]]
 name = "tail-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "encoding_rs",
  "memchr",
@@ -7172,7 +7172,7 @@ dependencies = [
 
 [[package]]
 name = "tail-ssh"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "parking_lot",
  "russh",
@@ -7183,7 +7183,7 @@ dependencies = [
 
 [[package]]
 name = "tailpane"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "embed-resource",
