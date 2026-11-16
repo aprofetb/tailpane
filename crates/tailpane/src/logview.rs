@@ -1,0 +1,938 @@
+//! The log view: virtual scrolling over any number of lines (u64 top line,
+//! no pixel offsets), follow mode, line selection and copy, find, filter.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use tail_app::SessionId;
+use tail_core::{FilterSpec, LineFilter, LogSource, MatchOptions, Matcher, Snapshot};
+
+use crate::actions::*;
+use crate::highlight::{self, SegStyle};
+use crate::live::UiConfig;
+use crate::theme::slot_color;
+
+/// Longest part of a line that is laid out (the rest is cut with "…").
+const DISPLAY_CAP: usize = 4096;
+/// Most lines copied in one go.
+const COPY_CAP: u64 = 200_000;
+
+pub struct ThumbDrag(EntityId);
+struct EmptyDrag;
+impl Render for EmptyDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+struct FindBar {
+    input: Entity<InputState>,
+    opts: MatchOptions,
+    matcher: Option<Matcher>,
+    /// Source line of the current hit.
+    current: Option<u64>,
+    message: Option<SharedString>,
+    cancel: Arc<AtomicBool>,
+    task: Option<Task<()>>,
+}
+
+struct FilterBar {
+    include: Entity<InputState>,
+    exclude: Entity<InputState>,
+    opts: MatchOptions,
+    filter: Option<LineFilter>,
+    error: Option<SharedString>,
+    debounce: Option<Task<()>>,
+}
+
+pub enum LogViewEvent {
+    /// The user interacted with the view (focus moves to its pane).
+    Activated,
+    /// Find/filter text changed (persisted with the session).
+    FilterChanged(Option<String>),
+}
+
+impl EventEmitter<LogViewEvent> for LogView {}
+
+pub struct LogView {
+    pub session: SessionId,
+    pub source: Arc<LogSource>,
+    focus: FocusHandle,
+    /// First visible row (rows = all lines, filtered lines, or lines after "clear").
+    top: u64,
+    pub follow: bool,
+    wheel_rest: f32,
+    scroll_x: f32,
+    lines_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Selected source lines (anchor, head).
+    sel: Option<(u64, u64)>,
+    selecting: bool,
+    find: Option<FindBar>,
+    filter: Option<FilterBar>,
+    /// "Clear" hides lines before this source line.
+    clear_from: Option<u64>,
+    last_epoch: u64,
+    last_dropped: u64,
+    /// Rows visible at the last render (for paging).
+    visible_rows: u64,
+    /// Source line of each drawn row (for mouse hit-testing).
+    rendered_lines: Vec<Option<u64>>,
+    _subs: Vec<Subscription>,
+}
+
+impl Focusable for LogView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl LogView {
+    pub fn new(session: SessionId, source: Arc<LogSource>, follow: bool, cx: &mut Context<Self>) -> Self {
+        let snap = source.snapshot();
+        LogView {
+            session,
+            source,
+            focus: cx.focus_handle(),
+            top: 0,
+            follow,
+            wheel_rest: 0.0,
+            scroll_x: 0.0,
+            lines_bounds: Rc::new(Cell::new(Bounds::default())),
+            sel: None,
+            selecting: false,
+            find: None,
+            filter: None,
+            clear_from: None,
+            last_epoch: snap.reset_epoch,
+            last_dropped: snap.dropped_lines,
+            visible_rows: 40,
+            rendered_lines: Vec::new(),
+            _subs: Vec::new(),
+        }
+    }
+
+    /// True when the newest line is on screen.
+    pub fn at_end(&self) -> bool {
+        self.follow
+    }
+
+    pub fn is_filtered(&self) -> bool {
+        self.filter.as_ref().is_some_and(|f| f.filter.is_some())
+    }
+
+    pub fn filter_progress(&self, snap: &Snapshot) -> Option<(usize, u64, u64)> {
+        let f = self.filter.as_ref()?.filter.as_ref()?;
+        Some((f.len(), f.evaluated(), snap.complete_lines))
+    }
+
+    pub fn visible_rows(&self) -> u64 {
+        self.visible_rows
+    }
+
+    pub fn selection_len(&self) -> u64 {
+        self.sel.map(|(a, b)| a.abs_diff(b) + 1).unwrap_or(0)
+    }
+
+    pub fn set_follow(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.follow = on;
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------- rows
+
+    fn row_count(&self, snap: &Snapshot) -> u64 {
+        if let Some(f) = self.filter.as_ref().and_then(|f| f.filter.as_ref()) {
+            return f.len() as u64;
+        }
+        snap.line_count.saturating_sub(self.clear_from.unwrap_or(0))
+    }
+
+    /// Source lines for rows `top..top+n`.
+    fn lines_for_rows(&self, top: u64, n: usize) -> Vec<u64> {
+        if let Some(f) = self.filter.as_ref().and_then(|f| f.filter.as_ref()) {
+            return f.rows(top as usize, n);
+        }
+        let base = self.clear_from.unwrap_or(0);
+        (0..n as u64).map(|i| base + top + i).collect()
+    }
+
+    fn row_of_line(&self, line: u64) -> u64 {
+        if let Some(f) = self.filter.as_ref().and_then(|f| f.filter.as_ref()) {
+            return f.row_for_line(line) as u64;
+        }
+        line.saturating_sub(self.clear_from.unwrap_or(0))
+    }
+
+    fn max_top(&self, snap: &Snapshot) -> u64 {
+        self.row_count(snap).saturating_sub(self.visible_rows.max(1))
+    }
+
+    fn scroll_rows(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let snap = self.source.snapshot();
+        let max = self.max_top(&snap);
+        let cur = if self.follow { max } else { self.top.min(max) };
+        let new = (cur as i64 + delta).clamp(0, max as i64) as u64;
+        self.top = new;
+        self.follow = new >= max;
+        cx.notify();
+    }
+
+    /// Scrolls so `line` is in view (centred) and stops following.
+    pub fn reveal_line(&mut self, line: u64, cx: &mut Context<Self>) {
+        let row = self.row_of_line(line);
+        self.top = row.saturating_sub(self.visible_rows / 2);
+        self.follow = false;
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------- actions
+
+    fn on_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find (Enter = next, Shift+Enter = previous)"));
+            let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => this.find_changed(cx),
+                InputEvent::PressEnter { shift, .. } => this.find_step(!*shift, window, cx),
+                _ => {}
+            });
+            self._subs.push(sub);
+            self.find = Some(FindBar { input, opts: MatchOptions::default(), matcher: None, current: None, message: None, cancel: Arc::new(AtomicBool::new(false)), task: None });
+        }
+        if let Some(f) = &self.find {
+            // Prefill with a single selected line's text? Keep the last query instead.
+            f.input.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn find_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.find else { return };
+        let q = f.input.read(cx).value().to_string();
+        f.current = None;
+        if q.is_empty() {
+            f.matcher = None;
+            f.message = None;
+        } else {
+            match Matcher::new(&q, f.opts) {
+                Ok(m) => {
+                    f.matcher = Some(m);
+                    f.message = None;
+                }
+                Err(e) => {
+                    f.matcher = None;
+                    f.message = Some(short_regex_error(&e.to_string()).into());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn find_step(&mut self, forward: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        let first_visible = {
+            let snap = self.source.snapshot();
+            let rows = self.lines_for_rows(if self.follow { self.max_top(&snap) } else { self.top }, 1);
+            rows.first().copied().map(|l| if forward { l.saturating_sub(1) } else { l })
+        };
+        let Some(f) = &mut self.find else { return };
+        let Some(m) = f.matcher.clone() else { return };
+        f.cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        f.cancel = cancel.clone();
+        f.message = Some("searching…".into());
+        let from = f.current.or(first_visible);
+        let src = self.source.clone();
+        let task = cx.background_executor().spawn(async move { tail_core::search::find(&src, &m, from, forward, &cancel) });
+        f.task = Some(cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(f) = &mut this.find {
+                    match r {
+                        Some(line) => {
+                            f.current = Some(line);
+                            f.message = None;
+                            this.reveal_line(line, cx);
+                        }
+                        None => f.message = Some("no matches".into()),
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn toggle_find_opt(&mut self, which: u8, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.find {
+            match which {
+                0 => f.opts.case_sensitive = !f.opts.case_sensitive,
+                1 => f.opts.whole_word = !f.opts.whole_word,
+                _ => f.opts.regex = !f.opts.regex,
+            }
+        }
+        self.find_changed(cx);
+    }
+
+    fn on_toggle_filter(&mut self, _: &ToggleFilter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter.is_some() {
+            self.close_filter(cx);
+            return;
+        }
+        self.open_filter(None, window, cx);
+    }
+
+    /// Opens the filter bar, optionally with an initial include text.
+    pub fn open_filter(&mut self, initial: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let include = cx.new(|cx| InputState::new(window, cx).placeholder("Show lines containing… (| separates alternatives in regex mode)"));
+        let exclude = cx.new(|cx| InputState::new(window, cx).placeholder("Hide lines containing…"));
+        if let Some(t) = initial {
+            include.update(cx, |s, cx| s.set_value(t.to_string(), window, cx));
+        }
+        for inp in [&include, &exclude] {
+            let sub = cx.subscribe_in(inp, window, |this, _, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.schedule_filter(cx);
+                }
+            });
+            self._subs.push(sub);
+        }
+        include.update(cx, |s, cx| s.focus(window, cx));
+        self.filter = Some(FilterBar { include, exclude, opts: MatchOptions::default(), filter: None, error: None, debounce: None });
+        if initial.is_some() {
+            self.apply_filter(cx);
+        }
+        cx.notify();
+    }
+
+    fn close_filter(&mut self, cx: &mut Context<Self>) {
+        // Keep the selected/current line in view when the filter goes away.
+        let anchor = self.sel.map(|s| s.1).or_else(|| self.lines_for_rows(self.top, 1).first().copied());
+        self.filter = None;
+        if let Some(l) = anchor
+            && !self.follow
+        {
+            self.reveal_line(l, cx);
+        }
+        cx.emit(LogViewEvent::FilterChanged(None));
+        cx.notify();
+    }
+
+    fn schedule_filter(&mut self, cx: &mut Context<Self>) {
+        let Some(fb) = &mut self.filter else { return };
+        fb.debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let _ = this.update(cx, |this, cx| this.apply_filter(cx));
+        }));
+    }
+
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        let Some(fb) = &mut self.filter else { return };
+        let inc = fb.include.read(cx).value().to_string();
+        let exc = fb.exclude.read(cx).value().to_string();
+        let mut spec = FilterSpec::default();
+        fb.error = None;
+        let mut add = |text: &str, out: &mut Vec<Matcher>, err: &mut Option<SharedString>| {
+            if text.trim().is_empty() {
+                return;
+            }
+            match Matcher::new(text, fb.opts) {
+                Ok(m) => out.push(m),
+                Err(e) => *err = Some(short_regex_error(&e.to_string()).into()),
+            }
+        };
+        add(&inc, &mut spec.include, &mut fb.error);
+        add(&exc, &mut spec.exclude, &mut fb.error);
+        fb.filter = if spec.is_empty() || fb.error.is_some() { None } else { Some(LineFilter::start(self.source.clone(), spec)) };
+        self.top = 0;
+        cx.emit(LogViewEvent::FilterChanged((!inc.trim().is_empty()).then_some(inc)));
+        cx.notify();
+    }
+
+    fn toggle_filter_opt(&mut self, which: u8, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.filter {
+            match which {
+                0 => f.opts.case_sensitive = !f.opts.case_sensitive,
+                _ => f.opts.regex = !f.opts.regex,
+            }
+        }
+        self.apply_filter(cx);
+    }
+
+    fn on_close_bars(&mut self, _: &CloseBars, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_some() {
+            if let Some(f) = &self.find {
+                f.cancel.store(true, Ordering::Relaxed);
+            }
+            self.find = None;
+        } else if self.sel.is_some() {
+            self.sel = None;
+        } else if self.filter.is_some() {
+            self.close_filter(cx);
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn on_copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((a, b)) = self.sel else {
+            cx.propagate();
+            return;
+        };
+        let (lo, hi) = (a.min(b), a.max(b));
+        let n = (hi - lo + 1).min(COPY_CAP) as usize;
+        let text = if self.is_filtered() {
+            // Copy only the visible (filtered) lines between the ends.
+            let rows: Vec<u64> = (self.row_of_line(lo)..=self.row_of_line(hi)).take(n).collect();
+            let lines = self.lines_for_rows(rows.first().copied().unwrap_or(0), rows.len());
+            lines.iter().filter_map(|l| self.source.read_lines(*l, 1).pop()).map(|s| s.to_string()).collect::<Vec<_>>().join("\r\n")
+        } else {
+            self.source.read_lines(lo, n).iter().map(|s| s.as_ref()).collect::<Vec<_>>().join("\r\n")
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        let snap = self.source.snapshot();
+        let rows = self.row_count(&snap);
+        if rows == 0 {
+            return;
+        }
+        let first = self.lines_for_rows(0, 1)[0];
+        let last = self.lines_for_rows(rows - 1, 1)[0];
+        self.sel = Some((first, last));
+        cx.notify();
+    }
+
+    pub fn clear_view(&mut self, cx: &mut Context<Self>) {
+        let snap = self.source.snapshot();
+        self.clear_from = Some(snap.line_count);
+        self.top = 0;
+        self.sel = None;
+        self.follow = true;
+        cx.notify();
+    }
+
+    pub fn unclear_view(&mut self, cx: &mut Context<Self>) {
+        self.clear_from = None;
+        cx.notify();
+    }
+
+    pub fn is_cleared(&self) -> bool {
+        self.clear_from.is_some()
+    }
+
+    // ------------------------------------------------------------- render
+
+    fn sync_with_source(&mut self, snap: &Snapshot) {
+        if snap.reset_epoch != self.last_epoch {
+            self.last_epoch = snap.reset_epoch;
+            self.last_dropped = snap.dropped_lines;
+            self.top = 0;
+            self.sel = None;
+            self.clear_from = None;
+            if let Some(f) = &mut self.find {
+                f.current = None;
+            }
+        } else if snap.dropped_lines > self.last_dropped {
+            let d = snap.dropped_lines - self.last_dropped;
+            self.last_dropped = snap.dropped_lines;
+            self.top = self.top.saturating_sub(d);
+            self.sel = self.sel.and_then(|(a, b)| (a >= d && b >= d).then(|| (a - d, b - d)));
+            self.clear_from = self.clear_from.map(|c| c.saturating_sub(d));
+            if let Some(f) = &mut self.find {
+                f.current = f.current.and_then(|c| c.checked_sub(d));
+            }
+        }
+    }
+}
+
+impl LogView {
+    /// Source line under a window y coordinate (no-wrap layout).
+    fn line_at(&self, y: Pixels, rh: f32) -> Option<u64> {
+        let top = self.lines_bounds.get().origin.y;
+        let row = (f32::from(y - top) / rh).floor();
+        if row < 0.0 {
+            return None;
+        }
+        self.rendered_lines.get(row as usize).copied().flatten()
+    }
+}
+
+fn short_regex_error(e: &str) -> String {
+    e.lines().last().unwrap_or(e).trim().chars().take(120).collect()
+}
+
+impl Render for LogView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::RENDERS_VIEW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        struct Took(std::time::Instant);
+        impl Drop for Took { fn drop(&mut self) { crate::VIEW_US.fetch_add(self.0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed); } }
+        let _took = Took(std::time::Instant::now());
+        let snap = self.source.snapshot();
+        self.sync_with_source(&snap);
+        let cfg = cx.global::<UiConfig>();
+        let s = &cfg.settings;
+        let rh = cfg.row_height();
+        let cw = cfg.char_width();
+        let mono = cfg.mono_family.clone();
+        let font_size = s.font_size;
+        let wrap = s.wrap_lines;
+        let show_numbers = s.show_line_numbers;
+        let tab_width = s.tab_width as usize;
+        let rules = cfg.rules.clone();
+        let theme = cx.theme();
+        let (fg, muted, sel_bg, border, bg) = (theme.foreground, theme.muted_foreground, theme.selection, theme.border, theme.background);
+        let find_bg = theme.yellow.opacity(0.35);
+        let find_cur_bg = theme.yellow.opacity(0.7);
+        let cur_line_bg = theme.yellow.opacity(0.12);
+
+        // Viewport rows (from the last measured size, or the window as a first guess).
+        let lb = self.lines_bounds.get();
+        let h = if lb.size.height > px(0.) { f32::from(lb.size.height) } else { f32::from(window.viewport_size().height) * 0.8 };
+        let w = f32::from(lb.size.width);
+        self.visible_rows = ((h / rh).floor() as u64).max(1);
+        let rows_total = self.row_count(&snap);
+        let max_top = rows_total.saturating_sub(self.visible_rows);
+        if self.follow {
+            self.top = max_top;
+        }
+        self.top = self.top.min(max_top);
+
+        // While a big file is still being indexed, show its tail directly.
+        let preview = snap.indexing.is_some() && self.follow && !self.is_filtered() && self.clear_from.is_none();
+        let n_render = (self.visible_rows + 1) as usize;
+        let (line_nos, texts): (Vec<Option<u64>>, Vec<tail_core::Line>) = if preview {
+            let t = self.source.tail_preview(n_render);
+            (vec![None; t.len()], t)
+        } else {
+            let nos = self.lines_for_rows(self.top, n_render);
+            let texts: Vec<tail_core::Line> = if self.is_filtered() {
+                nos.iter().filter_map(|l| self.source.read_lines(*l, 1).pop()).collect()
+            } else {
+                match nos.first() {
+                    Some(&first) => self.source.read_lines(first, nos.len()),
+                    None => vec![],
+                }
+            };
+            (nos.into_iter().take(texts.len()).map(Some).collect(), texts)
+        };
+
+        let max_no = snap.dropped_lines + snap.line_count;
+        let digits = max_no.max(1).to_string().len().max(3);
+        let gutter_w = if show_numbers { digits as f32 * cw + 14.0 } else { 6.0 };
+        let find_m = self.find.as_ref().and_then(|f| f.matcher.clone());
+        let find_cur = self.find.as_ref().and_then(|f| f.current);
+        let sel = self.sel.map(|(a, b)| (a.min(b), a.max(b)));
+        let scroll_x = self.scroll_x;
+        let weak = cx.entity().downgrade();
+        let visible_cols = if w > 0.0 { (((w + scroll_x) / cw).ceil() as usize + 4).max(16) } else { DISPLAY_CAP };
+
+        self.rendered_lines = line_nos.clone();
+        let body: AnyElement = if wrap {
+            // Wrapped lines have different heights: one element per row.
+            let mut rows: Vec<AnyElement> = Vec::with_capacity(texts.len());
+            for (i, (no, text)) in line_nos.iter().zip(texts.iter()).enumerate() {
+                let shown = highlight::expand(highlight::clip(text, DISPLAY_CAP), tab_width).into_owned();
+                let cut = text.len() > DISPLAY_CAP;
+                let is_cur = no.is_some() && *no == find_cur;
+                let (line_slot, segs) = highlight::segments(&shown, &rules, find_m.as_ref(), is_cur);
+                let mut hl: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::with_capacity(segs.len());
+                for (a, b, st) in segs {
+                    hl.push((a..b, seg_style(st, find_bg, find_cur_bg, cx)));
+                }
+                let text_color = line_slot.map(|sl| slot_color(sl, cx)).unwrap_or(fg);
+                let mut label: SharedString = shown.into();
+                if cut {
+                    label = format!("{label} …").into();
+                }
+                let selected = matches!((no, sel), (Some(n), Some((a, b))) if *n >= a && *n <= b);
+                let line = *no;
+                let row = h_flex()
+                    .id(("row", i))
+                    .w_full()
+                    .when(!wrap, |d| d.h(px(rh)))
+                    .when(wrap, |d| d.min_h(px(rh)).items_start())
+                    .when(selected, |d| d.bg(sel_bg))
+                    .when(is_cur && !selected, |d| d.bg(cur_line_bg))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(gutter_w))
+                            .pr(px(8.))
+                            .text_right()
+                            .text_color(muted)
+                            .when_some(line.filter(|_| show_numbers), |d, n| d.child(SharedString::from((snap.dropped_lines + n + 1).to_string()))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_color(text_color)
+                            .when(!wrap, |d| d.whitespace_nowrap())
+                            .child(div().ml(px(-scroll_x)).child(StyledText::new(label).with_highlights(hl))),
+                    )
+                    .when_some(line, |d, n| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                this.focus.focus(window, cx);
+                                cx.emit(LogViewEvent::Activated);
+                                if ev.modifiers.shift
+                                    && let Some((a, _)) = this.sel
+                                {
+                                    this.sel = Some((a, n));
+                                } else if ev.click_count >= 2 {
+                                    this.sel = Some((n, n));
+                                } else {
+                                    this.sel = Some((n, n));
+                                }
+                                this.selecting = true;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                            if this.selecting && ev.pressed_button == Some(MouseButton::Left)
+                                && let Some((a, b)) = this.sel
+                                && b != n
+                            {
+                                this.sel = Some((a, n));
+                                cx.notify();
+                            }
+                        }))
+                    });
+                rows.push(row.into_any_element());
+            }
+
+            v_flex().w_full().children(rows).into_any_element()
+        } else {
+            // One multi-line text for all rows plus one for the gutter: far fewer
+            // elements to lay out per frame than a row per line.
+            let mut content = String::with_capacity(texts.len() * 128);
+            let mut gutter = String::with_capacity(texts.len() * 8);
+            let mut hl: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+            let mut overlays: Vec<AnyElement> = Vec::new();
+            for (i, (no, text)) in line_nos.iter().zip(texts.iter()).enumerate() {
+                if i > 0 {
+                    content.push('\n');
+                    gutter.push('\n');
+                }
+                let base = content.len();
+                let shown = highlight::expand(highlight::clip(text, DISPLAY_CAP), tab_width);
+                // Lay out only the columns that can be on screen.
+                let shown: std::borrow::Cow<'_, str> = match shown {
+                    std::borrow::Cow::Borrowed(t) => std::borrow::Cow::Borrowed(highlight::clip_chars(t, visible_cols)),
+                    std::borrow::Cow::Owned(t) => std::borrow::Cow::Owned(highlight::clip_chars(&t, visible_cols).to_string()),
+                };
+                let is_cur = no.is_some() && *no == find_cur;
+                let (line_slot, segs) = highlight::segments(&shown, &rules, find_m.as_ref(), is_cur);
+                content.push_str(&shown);
+                if text.len() > DISPLAY_CAP {
+                    content.push_str(" …");
+                }
+                let end = content.len();
+                match line_slot {
+                    Some(sl) => {
+                        let color = slot_color(sl, cx);
+                        let mut pos = base;
+                        for (a, b, st) in segs {
+                            if base + a > pos {
+                                hl.push((pos..base + a, HighlightStyle { color: Some(color), ..Default::default() }));
+                            }
+                            let mut style = seg_style(st, find_bg, find_cur_bg, cx);
+                            style.color = style.color.or(Some(color));
+                            hl.push((base + a..base + b, style));
+                            pos = base + b;
+                        }
+                        if end > pos {
+                            hl.push((pos..end, HighlightStyle { color: Some(color), ..Default::default() }));
+                        }
+                    }
+                    None => {
+                        for (a, b, st) in segs {
+                            hl.push((base + a..base + b, seg_style(st, find_bg, find_cur_bg, cx)));
+                        }
+                    }
+                }
+                if show_numbers && let Some(n) = no {
+                    gutter.push_str(&(snap.dropped_lines + n + 1).to_string());
+                }
+                let selected = matches!((no, sel), (Some(n), Some((a, b))) if *n >= a && *n <= b);
+                if selected || is_cur {
+                    overlays.push(div().absolute().left_0().right_0().top(px(i as f32 * rh)).h(px(rh)).bg(if selected { sel_bg } else { cur_line_bg }).into_any_element());
+                }
+            }
+            div()
+                .relative()
+                .size_full()
+                .children(overlays)
+                .child(
+                    h_flex()
+                        .items_start()
+                        .w_full()
+                        .child(div().flex_none().w(px(gutter_w)).pr(px(8.)).text_right().text_color(muted).whitespace_nowrap().child(SharedString::from(gutter)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_color(fg)
+                                .child(div().ml(px(-scroll_x)).child(StyledText::new(SharedString::from(content)).with_highlights(hl))),
+                        ),
+                )
+                .into_any_element()
+        };
+
+        // Scrollbar.
+        let track_h = h.max(1.0);
+        let thumb_h = if rows_total == 0 { track_h } else { (track_h * self.visible_rows as f32 / rows_total as f32).clamp(24.0_f32.min(track_h), track_h) };
+        let thumb_y = if max_top == 0 { 0.0 } else { (track_h - thumb_h) * (self.top as f32 / max_top as f32) };
+        let show_bar = rows_total > self.visible_rows;
+        let my_id = cx.entity_id();
+        let thumb_color = theme.scrollbar_thumb;
+
+        let bounds_cell = self.lines_bounds.clone();
+        let measure = canvas(
+            move |bounds, _w, cx| {
+                if bounds_cell.get() != bounds {
+                    bounds_cell.set(bounds);
+                    let weak = weak.clone();
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+
+        let indexing_banner = snap.indexing.map(|p| format!("Indexing {:.0}% — showing the end of the file", p * 100.0));
+        let empty_note = (rows_total == 0 && !preview).then(|| {
+            if self.is_filtered() {
+                "No lines match the filter".to_string()
+            } else if self.clear_from.is_some() {
+                "View cleared — new lines will appear here".to_string()
+            } else {
+                match &snap.status {
+                    tail_core::Status::Missing(m) => format!("File not found ({m})"),
+                    tail_core::Status::Error(e) => e.clone(),
+                    tail_core::Status::Connecting => "Connecting…".into(),
+                    _ => "Empty".to_string(),
+                }
+            }
+        });
+
+        let lines_area = div()
+            .id("lines")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .font_family(mono)
+            .text_size(px(font_size))
+            .line_height(px(rh))
+            .child(measure)
+            .child(body)
+            .when_some(empty_note, |d, n| d.child(div().absolute().top(px(12.)).left(px(gutter_w)).text_color(muted).child(n)))
+            .when(show_bar, |d| {
+                d.child(
+                    div().absolute().top_0().right_0().bottom_0().w(px(10.)).child(
+                        div()
+                            .id("thumb")
+                            .absolute()
+                            .top(px(thumb_y))
+                            .right(px(1.))
+                            .w(px(7.))
+                            .h(px(thumb_h))
+                            .rounded(px(4.))
+                            .bg(thumb_color)
+                            .on_drag(ThumbDrag(my_id), |_, _, _, cx| cx.new(|_| EmptyDrag)),
+                    ),
+                )
+            })
+            .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<ThumbDrag>, _, cx| {
+                if ev.drag(cx).0 != my_id {
+                    return;
+                }
+                let y = f32::from(ev.event.position.y - ev.bounds.origin.y);
+                let hh = f32::from(ev.bounds.size.height).max(1.0);
+                let snap = this.source.snapshot();
+                let max = this.max_top(&snap);
+                let frac = ((y - thumb_h / 2.0) / (hh - thumb_h).max(1.0)).clamp(0.0, 1.0);
+                this.top = (frac as f64 * max as f64).round() as u64;
+                this.follow = this.top >= max;
+                cx.notify();
+            }))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let d = ev.delta.pixel_delta(px(rh));
+                let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+                if ev.modifiers.shift || dx.abs() > dy.abs() {
+                    let amount = if ev.modifiers.shift && dx == 0.0 { -dy } else { -dx };
+                    this.scroll_x = (this.scroll_x + amount).max(0.0);
+                    cx.notify();
+                    return;
+                }
+                this.wheel_rest += -dy / rh;
+                let whole = this.wheel_rest.trunc();
+                this.wheel_rest -= whole;
+                if whole != 0.0 {
+                    this.scroll_rows(whole as i64, cx);
+                }
+            }))
+            .when(!wrap, |d| {
+                d.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.focus.focus(window, cx);
+                        cx.emit(LogViewEvent::Activated);
+                        let Some(n) = this.line_at(ev.position.y, rh) else { return };
+                        match this.sel {
+                            Some((a, _)) if ev.modifiers.shift => this.sel = Some((a, n)),
+                            _ => this.sel = Some((n, n)),
+                        }
+                        this.selecting = true;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                    if !this.selecting || ev.pressed_button != Some(MouseButton::Left) {
+                        return;
+                    }
+                    if let (Some(n), Some((a, b))) = (this.line_at(ev.position.y, rh), this.sel)
+                        && b != n
+                    {
+                        this.sel = Some((a, n));
+                        cx.notify();
+                    }
+                }))
+            })
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
+            .context_menu({
+                let focus = self.focus.clone();
+                move |menu, _, _| {
+                    menu.action_context(focus.clone())
+                        .menu("Copy selected lines", Box::new(CopySelection))
+                        .menu("Select all", Box::new(SelectAll))
+                        .separator()
+                        .menu("Find…", Box::new(Find))
+                        .menu("Filter…", Box::new(ToggleFilter))
+                        .menu("Go to line…", Box::new(GoToLine))
+                        .separator()
+                        .menu("Go to top", Box::new(GoTop))
+                        .menu("Follow end", Box::new(FollowTail))
+                        .menu("Clear view", Box::new(ClearView))
+                }
+            });
+
+        let _ = (w, border);
+        v_flex()
+            .key_context(LOG_CTX)
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(bg)
+            .on_action(cx.listener(Self::on_find))
+            .on_action(cx.listener(|this, _: &FindNext, w, cx| this.find_step(true, w, cx)))
+            .on_action(cx.listener(|this, _: &FindPrev, w, cx| this.find_step(false, w, cx)))
+            .on_action(cx.listener(Self::on_toggle_filter))
+            .on_action(cx.listener(Self::on_close_bars))
+            .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(Self::on_select_all))
+            .on_action(cx.listener(|this, _: &FollowTail, _, cx| this.set_follow(true, cx)))
+            .on_action(cx.listener(|this, _: &GoTop, _, cx| {
+                this.top = 0;
+                this.follow = false;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_rows(-(this.visible_rows.max(2) as i64 - 1), cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_rows(this.visible_rows.max(2) as i64 - 1, cx)))
+            .on_action(cx.listener(|this, _: &LineUp, _, cx| this.scroll_rows(-1, cx)))
+            .on_action(cx.listener(|this, _: &LineDown, _, cx| this.scroll_rows(1, cx)))
+            .on_action(cx.listener(|this, _: &ClearView, _, cx| this.clear_view(cx)))
+            .when_some(indexing_banner, |d, t| d.child(div().px_2().py_0p5().text_xs().text_color(muted).bg(theme.muted).child(t)))
+            .when_some(self.find.as_ref(), |d, f| d.child(self.render_find_bar(f, cx)))
+            .when_some(self.filter.as_ref(), |d, f| d.child(self.render_filter_bar(f, &snap, cx)))
+            .child(lines_area)
+    }
+}
+
+fn seg_style(st: SegStyle, find_bg: Hsla, find_cur_bg: Hsla, cx: &App) -> HighlightStyle {
+    HighlightStyle {
+        color: st.fg.map(|s| slot_color(s, cx)),
+        background_color: if st.find_current {
+            Some(find_cur_bg)
+        } else if st.find {
+            Some(find_bg)
+        } else {
+            None
+        },
+        font_weight: st.bold.then_some(FontWeight::BOLD),
+        ..Default::default()
+    }
+}
+
+fn toggle_button(id: &'static str, label: &'static str, tip: &'static str, on: bool, cx: &App) -> Button {
+    let b = Button::new(id).xsmall().label(label).tooltip(tip);
+    let _ = cx;
+    if on { b.primary() } else { b.ghost() }
+}
+
+impl LogView {
+    fn render_find_bar(&self, f: &FindBar, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .gap_1()
+            .px_1()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .child(div().flex_1().child(Input::new(&f.input).small().cleanable(true)))
+            .child(toggle_button("find-case", "Aa", "Match case", f.opts.case_sensitive, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_find_opt(0, cx))))
+            .child(toggle_button("find-word", "W", "Whole word", f.opts.whole_word, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_find_opt(1, cx))))
+            .child(toggle_button("find-re", ".*", "Regular expression", f.opts.regex, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_find_opt(2, cx))))
+            .when_some(f.message.clone(), |d, m| d.child(div().px_1().text_xs().text_color(theme.muted_foreground).child(m)))
+            .child(Button::new("find-prev").xsmall().ghost().icon(IconName::ChevronUp).tooltip("Previous (Shift+F3)").on_click(cx.listener(|this, _, w, cx| this.find_step(false, w, cx))))
+            .child(Button::new("find-next").xsmall().ghost().icon(IconName::ChevronDown).tooltip("Next (F3)").on_click(cx.listener(|this, _, w, cx| this.find_step(true, w, cx))))
+            .child(Button::new("find-close").xsmall().ghost().icon(IconName::Close).tooltip("Close (Esc)").on_click(cx.listener(|this, _, w, cx| {
+                this.find = None;
+                this.focus.focus(w, cx);
+                cx.notify();
+            })))
+    }
+
+    fn render_filter_bar(&self, f: &FilterBar, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let progress = f.filter.as_ref().map(|lf| {
+            let done = lf.evaluated();
+            if done < snap.complete_lines {
+                format!("{} matches · scanning {:.0}%", lf.len(), 100.0 * done as f64 / snap.complete_lines.max(1) as f64)
+            } else {
+                format!("{} of {} lines", lf.len(), snap.line_count)
+            }
+        });
+        h_flex()
+            .gap_1()
+            .px_1()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .child(div().flex_1().child(Input::new(&f.include).small().cleanable(true).prefix(gpui_kit::component::Icon::new(IconName::Eye).xsmall())))
+            .child(div().flex_1().child(Input::new(&f.exclude).small().cleanable(true).prefix(gpui_kit::component::Icon::new(IconName::EyeOff).xsmall())))
+            .child(toggle_button("flt-case", "Aa", "Match case", f.opts.case_sensitive, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_filter_opt(0, cx))))
+            .child(toggle_button("flt-re", ".*", "Regular expression", f.opts.regex, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_filter_opt(1, cx))))
+            .when_some(f.error.clone().map(|e| e.to_string()).or(progress), |d, m| d.child(div().px_1().text_xs().text_color(theme.muted_foreground).child(m)))
+            .child(Button::new("flt-close").xsmall().ghost().icon(IconName::Close).tooltip("Remove filter").on_click(cx.listener(|this, _, _, cx| this.close_filter(cx))))
+    }
+}

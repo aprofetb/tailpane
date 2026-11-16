@@ -1,0 +1,10 @@
+[package]
+name = "tail-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tail-core = { path = "../tail-core" }
+anyhow.workspace = true

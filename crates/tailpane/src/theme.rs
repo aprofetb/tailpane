@@ -1,0 +1,149 @@
+//! Themes: built-in Tailpane Light/Dark plus any `*.json` theme files in
+//! `%APPDATA%\Tailpane\themes` (gpui-component theme format, hot-reloaded).
+
+use std::rc::Rc;
+
+use gpui_kit::component::{ActiveTheme, Theme, ThemeConfig, ThemeMode, ThemeRegistry};
+use gpui_kit::*;
+
+use crate::highlight::Slot;
+
+pub const LIGHT: &str = "Tailpane Light";
+pub const DARK: &str = "Tailpane Dark";
+
+const BUILTIN: &str = include_str!("../themes/tailpane.json");
+
+const README: &str = r##"Tailpane themes
+================
+
+Every *.json file in this folder is loaded as a theme and appears in
+Settings > Appearance > Theme. Files are reloaded when they change.
+
+Format (gpui-component theme set). Every colour is optional; missing
+colours fall back to the built-in palette. Colours are #RRGGBB, #RRGGBBAA,
+or Tailwind names like "neutral-200" or "red-500/40".
+
+{
+  "name": "My themes",
+  "themes": [
+    {
+      "name": "Solarized Dark",
+      "mode": "dark",
+      "colors": {
+        "background": "#002b36",
+        "foreground": "#93a1a1",
+        "border": "#0b3c47",
+        "muted.background": "#073642",
+        "muted.foreground": "#657b83",
+        "selection.background": "#268bd240",
+        "tab_bar.background": "#073642",
+        "tab.active.background": "#002b36",
+        "base.red": "#dc322f",
+        "base.yellow": "#b58900",
+        "base.blue": "#268bd2",
+        "base.green": "#859900",
+        "base.cyan": "#2aa198",
+        "base.magenta": "#d33682"
+      }
+    }
+  ]
+}
+
+Log colours used by highlight rules:
+  error = base.red, warning = base.yellow, info = base.blue,
+  success = base.green, muted = muted.foreground,
+  accent1..6 = magenta, cyan, blue, green, yellow, red.
+
+The full list of colour keys is in the Tailpane README.
+"##;
+
+/// Registers the built-in themes and starts watching the user themes folder.
+pub fn init(cx: &mut App) {
+    if let Err(e) = ThemeRegistry::global_mut(cx).load_themes_from_str(BUILTIN) {
+        eprintln!("built-in themes failed to load: {e}");
+    }
+    let dir = tail_app::paths::themes_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let readme = dir.join("README.txt");
+    if !readme.exists() {
+        let _ = std::fs::write(&readme, README);
+    }
+    let _ = ThemeRegistry::watch_dir(dir, cx, |_cx| {});
+}
+
+fn config(name: &str, cx: &App) -> Option<Rc<ThemeConfig>> {
+    ThemeRegistry::global(cx).themes().get(&SharedString::from(name.to_string())).cloned()
+}
+
+/// Names offered in settings: "system", "light", "dark", then installed themes.
+pub fn choices(cx: &App) -> Vec<(SharedString, SharedString)> {
+    let mut v: Vec<(SharedString, SharedString)> = vec![
+        ("system".into(), "Follow system (light/dark)".into()),
+        ("light".into(), "Light".into()),
+        ("dark".into(), "Dark".into()),
+    ];
+    for t in ThemeRegistry::global(cx).sorted_themes() {
+        let n = t.name.to_string();
+        if n != LIGHT && n != DARK {
+            v.push((n.clone().into(), n.into()));
+        }
+    }
+    v
+}
+
+/// Applies the `theme` setting.
+pub fn apply(setting: &str, window: Option<&mut Window>, cx: &mut App) {
+    let (light, dark) = (config(LIGHT, cx), config(DARK, cx));
+    match setting {
+        "system" | "light" | "dark" => {
+            {
+                let t = Theme::global_mut(cx);
+                if let Some(l) = light {
+                    t.light_theme = l;
+                }
+                if let Some(d) = dark {
+                    t.dark_theme = d;
+                }
+            }
+            match setting {
+                "light" => Theme::change(ThemeMode::Light, window, cx),
+                "dark" => Theme::change(ThemeMode::Dark, window, cx),
+                _ => Theme::sync_system_appearance(window, cx),
+            }
+        }
+        name => match config(name, cx) {
+            Some(cfg) => {
+                Theme::update(cx, |t| t.apply_config(&cfg));
+                if let Some(w) = window {
+                    w.refresh();
+                }
+            }
+            None => apply("system", window, cx),
+        },
+    }
+}
+
+/// Theme colour for a highlight slot.
+pub fn slot_color(slot: Slot, cx: &App) -> Hsla {
+    let t = cx.theme();
+    match slot {
+        Slot::Error => t.red,
+        Slot::Warning => t.yellow,
+        Slot::Info => t.blue,
+        Slot::Success => t.green,
+        Slot::Muted => t.muted_foreground,
+        Slot::Accent(n) => match n {
+            1 => t.magenta,
+            2 => t.cyan,
+            3 => t.blue,
+            4 => t.green,
+            5 => t.yellow,
+            _ => t.red,
+        },
+        Slot::Rgb(v) => rgb(v).into(),
+    }
+}
+
+pub fn is_dark(cx: &App) -> bool {
+    cx.theme().is_dark()
+}

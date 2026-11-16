@@ -1,0 +1,17 @@
+[package]
+name = "tail-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tailpane application model: settings, sessions, layouts, SSH profiles (UI-independent)"
+
+[dependencies]
+tail-core = { path = "../tail-core" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+regex.workspace = true

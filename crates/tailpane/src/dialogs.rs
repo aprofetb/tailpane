@@ -1,0 +1,622 @@
+//! Dialogs: open file / remote / command, SSH hosts, prompts.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use tail_app::credentials;
+use tail_app::remote::{AuthMethod, HostProfile, HostsFile, Snippet, render_template};
+use tail_app::{Session, SessionId, SourceSpec};
+use tail_ssh::HostKeyStatus;
+
+use crate::app::TailApp;
+use crate::live::HostKeyRequest;
+
+fn field_label(text: &'static str, cx: &App) -> Div {
+    div().text_xs().text_color(cx.theme().muted_foreground).child(text)
+}
+
+fn footer(ok_label: &'static str, on_ok: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    let on_ok = Rc::new(on_ok);
+    h_flex()
+        .w_full()
+        .justify_end()
+        .gap_2()
+        .child(Button::new("dlg-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+        .child(Button::new("dlg-ok").primary().label(ok_label).on_click(move |_, window, cx| on_ok(window, cx)))
+}
+
+// ------------------------------------------------------------------ open file
+
+pub fn open_file(window: &mut Window, cx: &mut Context<TailApp>) {
+    let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Open log files".into()) });
+    cx.spawn_in(window, async move |this, cx| {
+        if let Ok(Ok(Some(paths))) = rx.await {
+            let _ = this.update_in(cx, |this, window, cx| this.open_paths(paths, window, cx));
+        }
+    })
+    .detach();
+}
+
+// ------------------------------------------------------------------ single text prompt
+
+type Submit = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+struct TextPrompt {
+    input: Entity<InputState>,
+    hint: Option<SharedString>,
+    _sub: Subscription,
+}
+
+impl TextPrompt {
+    fn new(initial: &str, placeholder: &'static str, hint: Option<&str>, submit: Submit, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(initial.to_string()));
+        let sub = cx.subscribe_in(&input, window, move |_this, state, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                let v = state.read(cx).value().to_string();
+                window.close_dialog(cx);
+                submit(v, window, cx);
+            }
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        TextPrompt { input, hint: hint.map(|h| h.to_string().into()), _sub: sub }
+    }
+}
+
+impl Render for TextPrompt {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex().gap_1().child(Input::new(&self.input)).when_some(self.hint.clone(), |d, h| d.child(div().text_xs().text_color(cx.theme().muted_foreground).child(h)))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn text_prompt<T: 'static>(title: &'static str, ok: &'static str, initial: &str, placeholder: &'static str, hint: Option<&str>, window: &mut Window, cx: &mut Context<T>, on_submit: impl Fn(String, &mut Window, &mut App) + 'static) {
+    let submit: Submit = Rc::new(on_submit);
+    let s2 = submit.clone();
+    let form = cx.new(|cx| TextPrompt::new(initial, placeholder, hint, s2, window, cx));
+    window.open_dialog(cx, move |d, _, _| {
+        let (form2, submit) = (form.clone(), submit.clone());
+        d.title(title).w(px(520.)).child(form.clone()).footer(footer(ok, move |window, cx| {
+            let v = form2.read(cx).input.read(cx).value().to_string();
+            window.close_dialog(cx);
+            submit(v, window, cx);
+        }))
+    });
+}
+
+pub fn save_layout_as(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailApp>) {
+    let me = cx.entity().downgrade();
+    let _ = app;
+    text_prompt("Save layout", "Save", "", "Layout name, e.g. Production servers", Some("Saves the grid and the tabs in it. Open it later from the Layout menu."), window, cx, move |name, window, cx| {
+        let _ = me.update(cx, |this, cx| this.save_layout(&name, window, cx));
+    });
+}
+
+pub fn rename_tab(app: &mut TailApp, id: SessionId, window: &mut Window, cx: &mut Context<TailApp>) {
+    let me = cx.entity().downgrade();
+    let current = app.session_title(&id);
+    text_prompt("Rename tab", "Rename", &current, "Tab title (empty = automatic)", None, window, cx, move |t, _, cx| {
+        let _ = me.update(cx, |this, cx| this.rename_session(&id, t, cx));
+    });
+}
+
+pub fn go_to_line(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailApp>) {
+    let Some(view) = app.focused_view() else { return };
+    text_prompt("Go to line", "Go", "", "Line number", None, window, cx, move |t, window, cx| {
+        if let Ok(n) = t.trim().replace([',', '.', ' '], "").parse::<u64>() {
+            view.update(cx, |v, cx| {
+                let snap = v.source.snapshot();
+                let rel = n.saturating_sub(1).saturating_sub(snap.dropped_lines);
+                v.reveal_line(rel, cx);
+            });
+            view.focus_handle(cx).focus(window, cx);
+        }
+    });
+}
+
+pub fn open_command(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailApp>) {
+    let me = cx.entity().downgrade();
+    let _ = app;
+    text_prompt(
+        "Run local command",
+        "Run",
+        "",
+        r#"e.g. kubectl logs -f deploy/api   or   powershell -c "Get-Content C:\x.log -Wait""#,
+        Some("Runs through cmd.exe without a window. Its output (stdout and stderr) becomes a tab."),
+        window,
+        cx,
+        move |cmd, window, cx| {
+            if cmd.trim().is_empty() {
+                return;
+            }
+            let _ = me.update(cx, |this, cx| this.add_session(Session::new(SourceSpec::Command { command_line: cmd }), window, cx));
+        },
+    );
+}
+
+// ------------------------------------------------------------------ encoding
+
+pub const ENCODINGS: &[(&str, &str)] = &[
+    ("auto", "Detect automatically"),
+    ("utf-8", "UTF-8"),
+    ("utf-16le", "UTF-16 LE"),
+    ("utf-16be", "UTF-16 BE"),
+    ("windows-1252", "Western (Windows-1252)"),
+    ("iso-8859-1", "Latin-1 (ISO-8859-1)"),
+    ("windows-1250", "Central European (Windows-1250)"),
+    ("windows-1251", "Cyrillic (Windows-1251)"),
+    ("shift_jis", "Japanese (Shift-JIS)"),
+    ("gbk", "Chinese Simplified (GBK)"),
+    ("big5", "Chinese Traditional (Big5)"),
+    ("euc-kr", "Korean (EUC-KR)"),
+];
+
+pub fn choose_encoding(app: &mut TailApp, id: SessionId, window: &mut Window, cx: &mut Context<TailApp>) {
+    let me = cx.entity().downgrade();
+    let current = app.session_encoding(&id).unwrap_or_else(|| "auto".into());
+    window.open_dialog(cx, move |d, _, _| {
+        let mut list = v_flex().gap_1();
+        for (i, (key, label)) in ENCODINGS.iter().enumerate() {
+            let me = me.clone();
+            let id = id.clone();
+            let key = key.to_string();
+            let selected = key == current;
+            list = list.child(
+                Button::new(("enc", i))
+                    .w_full()
+                    .when(selected, |b| b.primary())
+                    .when(!selected, |b| b.ghost())
+                    .label(*label)
+                    .on_click(move |_, window, cx| {
+                        let v = (key != "auto").then(|| key.clone());
+                        let _ = me.update(cx, |this, cx| this.set_session_encoding(&id, v, cx));
+                        window.close_dialog(cx);
+                    }),
+            );
+        }
+        d.title("Encoding").w(px(360.)).child(list)
+    });
+}
+
+// ------------------------------------------------------------------ host key prompt
+
+pub fn host_key_prompt(req: HostKeyRequest, window: &mut Window, cx: &mut Context<TailApp>) {
+    let reply = Rc::new(RefCell::new(Some(req.reply)));
+    let answer = {
+        let reply = reply.clone();
+        move |ok: bool| {
+            if let Some(r) = reply.borrow_mut().take() {
+                let _ = r.send(ok);
+            }
+        }
+    };
+    let answer = Rc::new(answer);
+    let (host, port, alg, fp, status) = (req.host, req.port, req.algorithm, req.fingerprint, req.status);
+    window.open_dialog(cx, move |d, _, cx| {
+        let theme = cx.theme();
+        let (a_ok, a_no, a_close) = (answer.clone(), answer.clone(), answer.clone());
+        let changed = status == HostKeyStatus::Changed;
+        let body = v_flex()
+            .gap_2()
+            .child(if changed {
+                div().text_color(theme.danger).child(format!("WARNING: the host key of {host}:{port} has CHANGED. This can mean someone is intercepting the connection. Tailpane will not connect. If the server was reinstalled on purpose, remove its line from the known_hosts file in %APPDATA%\\Tailpane and connect again."))
+            } else {
+                div().child(format!("First connection to {host}:{port}. Check that this fingerprint matches the server before trusting it."))
+            })
+            .child(div().font_family("Cascadia Mono").text_sm().p_2().rounded(px(4.)).bg(theme.muted).child(format!("{alg}\n{fp}")));
+        let d = d.title(if changed { "Host key changed" } else { "Trust this host?" }).w(px(560.)).child(body).on_close(move |_, _, _| a_close(false));
+        if changed {
+            d.footer(h_flex().w_full().justify_end().child(Button::new("hk-close").primary().label("Close").on_click(move |_, window, cx| {
+                a_no(false);
+                window.close_dialog(cx);
+            })))
+        } else {
+            d.footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(Button::new("hk-no").label("Don't connect").on_click({
+                        let a = a_no.clone();
+                        move |_, window, cx| {
+                            a(false);
+                            window.close_dialog(cx);
+                        }
+                    }))
+                    .child(Button::new("hk-yes").primary().label("Trust and connect").on_click(move |_, window, cx| {
+                        a_ok(true);
+                        window.close_dialog(cx);
+                    })),
+            )
+        }
+    });
+}
+
+// ------------------------------------------------------------------ open remote
+
+struct RemoteForm {
+    app: WeakEntity<TailApp>,
+    hosts: HostsFile,
+    host_ix: Option<usize>,
+    snippet_ix: usize,
+    template: Entity<InputState>,
+    params: Vec<(String, Entity<InputState>)>,
+    title: Entity<InputState>,
+    remembered: HashMap<String, String>,
+    _subs: Vec<Subscription>,
+}
+
+impl RemoteForm {
+    fn new(app: WeakEntity<TailApp>, hosts: HostsFile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let first = hosts.snippets.first().map(|s| s.template.clone()).unwrap_or_default();
+        let template = cx.new(|cx| InputState::new(window, cx).default_value(first).placeholder("Command with {placeholders}"));
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Tab title (optional)"));
+        let mut f = RemoteForm { app, host_ix: (!hosts.hosts.is_empty()).then_some(0), hosts, snippet_ix: 0, template: template.clone(), params: vec![], title, remembered: HashMap::new(), _subs: vec![] };
+        let sub = cx.subscribe_in(&template, window, |this, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.rebuild_params(window, cx);
+            }
+        });
+        f._subs.push(sub);
+        f.rebuild_params(window, cx);
+        f
+    }
+
+    fn rebuild_params(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (k, inp) in &self.params {
+            self.remembered.insert(k.clone(), inp.read(cx).value().to_string());
+        }
+        let names = tail_app::remote::placeholders(&self.template.read(cx).value());
+        let old: HashMap<String, Entity<InputState>> = self.params.drain(..).collect();
+        for n in names {
+            let e = match old.get(&n) {
+                Some(e) => e.clone(),
+                None => {
+                    let init = self.remembered.get(&n).cloned().unwrap_or_else(|| if n == "lines" { "200".into() } else { String::new() });
+                    let ph = match n.as_str() {
+                        "path" => r"Remote file, e.g. C:\inetpub\logs\app.log or /var/log/app.log".to_string(),
+                        "lines" => "Lines of history to load first".to_string(),
+                        other => format!("Value for {{{other}}}"),
+                    };
+                    let e = cx.new(|cx| InputState::new(window, cx).default_value(init).placeholder(ph));
+                    let sub = cx.subscribe_in(&e, window, |_, _, ev: &InputEvent, _, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            cx.notify();
+                        }
+                    });
+                    self._subs.push(sub);
+                    e
+                }
+            };
+            self.params.push((n, e));
+        }
+        cx.notify();
+    }
+
+    fn pick_snippet(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.snippet_ix = ix;
+        if let Some(s) = self.hosts.snippets.get(ix) {
+            let t = s.template.clone();
+            self.template.update(cx, |st, cx| st.set_value(t, window, cx));
+        }
+        self.rebuild_params(window, cx);
+    }
+
+    fn values(&self, cx: &App) -> HashMap<String, String> {
+        self.params.iter().map(|(k, e)| (k.clone(), e.read(cx).value().to_string())).collect()
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hix) = self.host_ix else {
+            window.push_notification(Notification::warning("Add a host first (Manage hosts)."), cx);
+            return;
+        };
+        let host_id = self.hosts.hosts[hix].id.clone();
+        let template = self.template.read(cx).value().to_string();
+        if template.trim().is_empty() {
+            return;
+        }
+        let params = self.values(cx);
+        if let Some((k, _)) = params.iter().find(|(_, v)| v.trim().is_empty()) {
+            window.push_notification(Notification::warning(format!("Fill in {{{k}}}")), cx);
+            return;
+        }
+        let title = self.title.read(cx).value().to_string();
+        let snippet_name = self.hosts.snippets.get(self.snippet_ix).filter(|s| s.template == template).map(|s| s.name.clone());
+        let mut s = Session::new(SourceSpec::Ssh { host_id, snippet_name, template, params });
+        s.title = (!title.trim().is_empty()).then_some(title);
+        window.close_dialog(cx);
+        let _ = self.app.update(cx, |this, cx| this.add_session(s, window, cx));
+    }
+}
+
+impl Render for RemoteForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mut hosts_row = h_flex().gap_1().flex_wrap();
+        for (i, h) in self.hosts.hosts.iter().enumerate() {
+            let sel = self.host_ix == Some(i);
+            hosts_row = hosts_row.child(
+                Button::new(("host", i))
+                    .small()
+                    .when(sel, |b| b.primary())
+                    .when(!sel, |b| b.outline())
+                    .label(format!("{} ({}@{})", h.name, h.user, h.host))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.host_ix = Some(i);
+                        cx.notify();
+                    })),
+            );
+        }
+        let app = self.app.clone();
+        hosts_row = hosts_row.child(Button::new("manage-hosts").small().ghost().icon(IconName::Settings).label("Manage hosts…").on_click(move |_, window, cx| {
+            window.close_dialog(cx);
+            let _ = app.update(cx, |this, cx| manage_hosts(this, window, cx));
+        }));
+
+        let mut snippets_row = h_flex().gap_1().flex_wrap();
+        for (i, s) in self.hosts.snippets.iter().enumerate() {
+            let sel = self.snippet_ix == i;
+            snippets_row = snippets_row.child(
+                Button::new(("snip", i))
+                    .small()
+                    .when(sel, |b| b.primary())
+                    .when(!sel, |b| b.outline())
+                    .label(s.name.clone())
+                    .tooltip(s.description.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_snippet(i, window, cx))),
+            );
+        }
+        let preview = render_template(&self.template.read(cx).value(), &self.values(cx));
+        let params = self.params.iter().map(|(k, e)| v_flex().gap_0p5().child(div().text_xs().text_color(theme.muted_foreground).child(format!("{{{k}}}"))).child(Input::new(e).small()));
+        v_flex()
+            .gap_3()
+            .child(v_flex().gap_1().child(field_label("Host", cx)).child(if self.hosts.hosts.is_empty() { div().text_sm().text_color(theme.muted_foreground).child("No hosts yet.").into_any_element() } else { div().into_any_element() }).child(hosts_row))
+            .child(v_flex().gap_1().child(field_label("Snippet", cx)).child(snippets_row))
+            .child(v_flex().gap_1().child(field_label("Command (sent to the server as is)", cx)).child(Input::new(&self.template).small()))
+            .children(params)
+            .child(v_flex().gap_1().child(field_label("Tab title", cx)).child(Input::new(&self.title).small()))
+            .child(v_flex().gap_1().child(field_label("Will run", cx)).child(div().font_family("Cascadia Mono").text_xs().p_2().rounded(px(4.)).bg(theme.muted).child(preview)))
+            .child(div().text_xs().text_color(theme.muted_foreground).child("Output only: the command runs without a terminal. After a dropped connection Tailpane reconnects and runs it again with {lines} = 0."))
+    }
+}
+
+pub fn open_remote(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailApp>) {
+    let hosts = app.hosts().clone();
+    if hosts.hosts.is_empty() {
+        manage_hosts(app, window, cx);
+        return;
+    }
+    let me = cx.entity().downgrade();
+    let form = cx.new(|cx| RemoteForm::new(me, hosts, window, cx));
+    window.open_dialog(cx, move |d, _, _| {
+        let f = form.clone();
+        d.title("Open remote log (SSH)").w(px(720.)).child(form.clone()).footer(footer("Open", move |window, cx| f.update(cx, |f, cx| f.submit(window, cx))))
+    });
+}
+
+// ------------------------------------------------------------------ hosts
+
+struct HostsForm {
+    app: WeakEntity<TailApp>,
+    hosts: HostsFile,
+    sel: Option<usize>,
+    name: Entity<InputState>,
+    host: Entity<InputState>,
+    port: Entity<InputState>,
+    user: Entity<InputState>,
+    use_key: bool,
+    key_path: Entity<InputState>,
+    secret: Entity<InputState>,
+    secret_dirty: bool,
+    has_secret: bool,
+    message: Option<SharedString>,
+    _subs: Vec<Subscription>,
+}
+
+impl HostsForm {
+    fn new(app: WeakEntity<TailApp>, hosts: HostsFile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mk = |ph: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).placeholder(ph));
+        let secret = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Password"));
+        let mut f = HostsForm {
+            app,
+            sel: None,
+            name: mk("Display name, e.g. Prod web 1", window, cx),
+            host: mk("Host name or IP", window, cx),
+            port: mk("22", window, cx),
+            user: mk("User name", window, cx),
+            use_key: false,
+            key_path: mk(r"C:\Users\me\.ssh\id_ed25519", window, cx),
+            secret: secret.clone(),
+            secret_dirty: false,
+            has_secret: false,
+            message: None,
+            hosts,
+            _subs: vec![],
+        };
+        let sub = cx.subscribe_in(&secret, window, |this, _, ev: &InputEvent, _, _| {
+            if matches!(ev, InputEvent::Change) {
+                this.secret_dirty = true;
+            }
+        });
+        f._subs.push(sub);
+        let first = (!f.hosts.hosts.is_empty()).then_some(0);
+        f.select(first, window, cx);
+        f
+    }
+
+    fn select(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.sel = ix;
+        let h = ix.and_then(|i| self.hosts.hosts.get(i)).cloned().unwrap_or_else(|| HostProfile::new("", "", ""));
+        let set = |e: &Entity<InputState>, v: String, window: &mut Window, cx: &mut Context<Self>| e.update(cx, |s, cx| s.set_value(v, window, cx));
+        set(&self.name, h.name.clone(), window, cx);
+        set(&self.host, h.host.clone(), window, cx);
+        set(&self.port, h.port.to_string(), window, cx);
+        set(&self.user, h.user.clone(), window, cx);
+        match &h.auth {
+            AuthMethod::Password => {
+                self.use_key = false;
+                set(&self.key_path, String::new(), window, cx);
+            }
+            AuthMethod::KeyFile { path } => {
+                self.use_key = true;
+                set(&self.key_path, path.display().to_string(), window, cx);
+            }
+        }
+        set(&self.secret, String::new(), window, cx);
+        self.secret_dirty = false;
+        self.has_secret = ix.is_some() && credentials::load(&h.credential_target()).ok().flatten().is_some();
+        self.message = None;
+        cx.notify();
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let v = |e: &Entity<InputState>, cx: &App| e.read(cx).value().trim().to_string();
+        let (name, host, user) = (v(&self.name, cx), v(&self.host, cx), v(&self.user, cx));
+        if host.is_empty() || user.is_empty() {
+            self.message = Some("Host and user are required.".into());
+            cx.notify();
+            return;
+        }
+        let port: u16 = v(&self.port, cx).parse().unwrap_or(22);
+        let mut prof = match self.sel.and_then(|i| self.hosts.hosts.get(i)) {
+            Some(p) => p.clone(),
+            None => HostProfile::new(&name, &host, &user),
+        };
+        prof.name = if name.is_empty() { host.clone() } else { name };
+        prof.host = host;
+        prof.port = port;
+        prof.user = user.clone();
+        prof.auth = if self.use_key {
+            let p = v(&self.key_path, cx);
+            if p.is_empty() {
+                self.message = Some("Choose a key file.".into());
+                cx.notify();
+                return;
+            }
+            AuthMethod::KeyFile { path: p.into() }
+        } else {
+            AuthMethod::Password
+        };
+        if self.secret_dirty {
+            let secret = self.secret.read(cx).value().to_string();
+            let r = if secret.is_empty() { credentials::delete(&prof.credential_target()) } else { credentials::store(&prof.credential_target(), &user, &secret) };
+            if let Err(e) = r {
+                self.message = Some(format!("Could not store the secret: {e}").into());
+                cx.notify();
+                return;
+            }
+        }
+        match self.sel {
+            Some(i) => self.hosts.hosts[i] = prof,
+            None => {
+                self.hosts.hosts.push(prof);
+                self.sel = Some(self.hosts.hosts.len() - 1);
+            }
+        }
+        let h = self.hosts.clone();
+        let _ = self.app.update(cx, |this, cx| this.set_hosts(h, window, cx));
+        let sel = self.sel;
+        self.select(sel, window, cx);
+        self.message = Some("Saved.".into());
+        cx.notify();
+    }
+
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.sel {
+            let p = self.hosts.hosts.remove(i);
+            let _ = credentials::delete(&p.credential_target());
+            let h = self.hosts.clone();
+            let _ = self.app.update(cx, |this, cx| this.set_hosts(h, window, cx));
+            let next = (!self.hosts.hosts.is_empty()).then_some(0);
+            self.select(next, window, cx);
+        }
+    }
+
+    fn browse_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Private key".into()) });
+        let key = self.key_path.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Ok(Some(p))) = rx.await
+                && let Some(first) = p.first()
+            {
+                let s = first.display().to_string();
+                let _ = cx.update(|window, cx| key.update(cx, |st, cx| st.set_value(s, window, cx)));
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for HostsForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let _ = window;
+        let mut list = v_flex().gap_0p5().w(px(200.)).flex_none();
+        for (i, h) in self.hosts.hosts.iter().enumerate() {
+            let sel = self.sel == Some(i);
+            list = list.child(Button::new(("h", i)).w_full().small().when(sel, |b| b.primary()).when(!sel, |b| b.ghost()).label(h.name.clone()).on_click(cx.listener(move |this, _, w, cx| this.select(Some(i), w, cx))));
+        }
+        list = list.child(Button::new("new-host").w_full().small().outline().icon(IconName::Plus).label("New host").on_click(cx.listener(|this, _, w, cx| this.select(None, w, cx))));
+        let secret_label: &'static str = if self.use_key { "Key passphrase (leave empty if none)" } else { "Password" };
+        let secret_note = if self.has_secret && !self.secret_dirty { "A secret is saved in Windows Credential Manager. Type to replace it." } else { "Stored in Windows Credential Manager, never in Tailpane's files." };
+        let form = v_flex()
+            .flex_1()
+            .gap_2()
+            .child(v_flex().gap_0p5().child(field_label("Name", cx)).child(Input::new(&self.name).small()))
+            .child(h_flex().gap_2().child(v_flex().flex_1().gap_0p5().child(field_label("Host", cx)).child(Input::new(&self.host).small())).child(v_flex().w(px(90.)).gap_0p5().child(field_label("Port", cx)).child(Input::new(&self.port).small())))
+            .child(v_flex().gap_0p5().child(field_label("User", cx)).child(Input::new(&self.user).small()))
+            .child(Checkbox::new("use-key").label("Authenticate with a private key file").checked(self.use_key).on_change(cx.listener(|this, v: &bool, w, cx| {
+                this.use_key = *v;
+                this.secret.update(cx, |s, cx| s.set_placeholder(if *v { "Passphrase" } else { "Password" }, w, cx));
+                cx.notify();
+            })))
+            .when(self.use_key, |d| d.child(v_flex().gap_0p5().child(field_label("Key file (OpenSSH or PEM)", cx)).child(h_flex().gap_1().child(div().flex_1().child(Input::new(&self.key_path).small())).child(Button::new("browse").small().label("Browse…").on_click(cx.listener(|this, _, w, cx| this.browse_key(w, cx)))))))
+            .child(v_flex().gap_0p5().child(div().text_xs().text_color(theme.muted_foreground).child(secret_label)).child(Input::new(&self.secret).small()).child(div().text_xs().text_color(theme.muted_foreground).child(secret_note)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Button::new("save-host").primary().small().label(if self.sel.is_some() { "Save changes" } else { "Add host" }).on_click(cx.listener(|this, _, w, cx| this.save(w, cx))))
+                    .when(self.sel.is_some(), |d| d.child(Button::new("del-host").danger().small().label("Delete").on_click(cx.listener(|this, _, w, cx| this.delete(w, cx)))))
+                    .when_some(self.message.clone(), |d, m| d.child(div().text_xs().text_color(theme.muted_foreground).child(m))),
+            );
+        h_flex().gap_4().items_start().child(list).child(form)
+    }
+}
+
+pub fn manage_hosts(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailApp>) {
+    let me = cx.entity().downgrade();
+    let form = cx.new(|cx| HostsForm::new(me.clone(), app.hosts().clone(), window, cx));
+    window.open_dialog(cx, move |d, _, _| {
+        let me = me.clone();
+        d.title("SSH hosts").w(px(760.)).child(form.clone()).footer(
+            h_flex()
+                .w_full()
+                .justify_between()
+                .child(div().text_xs().child(format!("Trusted host keys: {}", tail_app::paths::known_hosts_file().display())))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Button::new("hosts-close").label("Close").on_click(|_, w, cx| w.close_dialog(cx)))
+                        .child(Button::new("hosts-open").primary().label("Open remote log…").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = me.update(cx, |this, cx| {
+                                if !this.hosts().hosts.is_empty() {
+                                    open_remote(this, window, cx)
+                                }
+                            });
+                        })),
+                ),
+        )
+    });
+}
+
+#[allow(dead_code)]
+fn _snippet(_: Snippet) {}

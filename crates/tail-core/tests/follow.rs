@@ -1,0 +1,262 @@
+//! End-to-end behaviour of file following on the real file system.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use tail_core::{Engine, FilterSpec, LineFilter, LogSource, MatchOptions, Matcher, ProcessFeed, ResetReason, SourceOptions, Status};
+
+fn fast_opts() -> SourceOptions {
+    SourceOptions { poll_interval: Duration::from_millis(20), identity_interval: Duration::from_millis(50), ..Default::default() }
+}
+
+fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !cond() {
+        assert!(t.elapsed() < Duration::from_secs(10), "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn lines(s: &LogSource) -> Vec<String> {
+    let n = s.snapshot().line_count;
+    s.read_lines(0, n as usize).iter().map(|l| l.to_string()).collect()
+}
+
+/// Opens like a typical logger: shares read/write/delete so rotation can happen.
+fn writer(p: &Path) -> fs::File {
+    let mut o = OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(7);
+    }
+    o.open(p).unwrap()
+}
+
+#[test]
+fn follows_appends_while_writer_keeps_handle_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("app.log");
+    let mut w = writer(&p);
+    writeln!(w, "one").unwrap();
+    let eng = Engine::new();
+    let s = eng.open_file(&p, fast_opts());
+    wait_for("first line", || s.snapshot().line_count == 1);
+    write!(w, "two\nthr").unwrap();
+    wait_for("partial line", || s.snapshot().line_count == 3);
+    assert_eq!(lines(&s), ["one", "two", "thr"]);
+    writeln!(w, "ee").unwrap();
+    wait_for("partial completes", || s.snapshot().complete_lines == 3);
+    assert_eq!(lines(&s), ["one", "two", "three"]);
+    assert_eq!(s.snapshot().status, Status::Live);
+}
+
+#[test]
+fn many_lines_cross_blocks_and_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("big.log");
+    let mut w = writer(&p);
+    for i in 0..10_000 {
+        writeln!(w, "line {i:05}\r").unwrap();
+    }
+    let eng = Engine::new();
+    let s = eng.open_file(&p, fast_opts());
+    wait_for("indexed", || s.snapshot().line_count == 10_000);
+    let got = s.read_lines(4990, 20);
+    assert_eq!(got.len(), 20);
+    assert_eq!(&*got[0], "line 04990");
+    assert_eq!(&*got[19], "line 05009");
+    // Same range again comes from the cache and must be identical.
+    assert_eq!(s.read_lines(4990, 20), got);
+    assert!(s.index_heap_bytes() < 64 * 1024);
+}
+
+#[test]
+fn detects_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("t.log");
+    fs::write(&p, "a\nb\nc\n").unwrap();
+    let eng = Engine::new();
+    let s = eng.open_file(&p, fast_opts());
+    wait_for("3 lines", || s.snapshot().line_count == 3);
+    let epoch = s.snapshot().reset_epoch;
+    // Truncate in place (same file identity), then write new content.
+    let f = OpenOptions::new().write(true).open(&p).unwrap();
+    f.set_len(0).unwrap();
+    drop(f);
+    wait_for("reset", || s.snapshot().reset_epoch > epoch);
+    assert_eq!(s.snapshot().last_reset, ResetReason::Truncated);
+    fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"x\n").unwrap();
+    wait_for("new content", || lines(&s) == ["x"]);
+}
+
+#[test]
+fn follows_rotation_by_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("r.log");
+    let mut w = writer(&p);
+    writeln!(w, "old").unwrap();
+    let eng = Engine::new();
+    let s = eng.open_file(&p, fast_opts());
+    wait_for("old", || lines(&s) == ["old"]);
+    // Rename while the writer still has it open (allowed thanks to FILE_SHARE_DELETE).
+    fs::rename(&p, dir.path().join("r.log.1")).unwrap();
+    writeln!(w, "late write to rotated file").unwrap();
+    drop(w);
+    wait_for("missing", || matches!(s.snapshot().status, Status::Missing(_)));
+    let mut w2 = writer(&p);
+    writeln!(w2, "new").unwrap();
+    wait_for("rotated", || s.snapshot().last_reset == ResetReason::Rotated);
+    wait_for("new content", || lines(&s) == ["new"]);
+    assert_eq!(s.snapshot().status, Status::Live);
+}
+
+#[test]
+fn waits_for_file_that_does_not_exist_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("later.log");
+    let eng = Engine::new();
+    let s = eng.open_file(&p, fast_opts());
+    wait_for("missing", || matches!(s.snapshot().status, Status::Missing(_)));
+    fs::write(&p, "hello\n").unwrap();
+    wait_for("appears", || lines(&s) == ["hello"]);
+}
+
+#[test]
+fn deleted_file_does_not_block_writer_recreation() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("d.log");
+    fs::write(&p, "1\n").unwrap();
+    let eng = Engine::new();
+    let s = eng.open_file(&p, fast_opts());
+    wait_for("1", || lines(&s) == ["1"]);
+    // While we hold the file open, the writer must be able to delete and recreate it.
+    fs::remove_file(&p).unwrap();
+    fs::write(&p, "2\n").unwrap();
+    wait_for("recreated", || lines(&s) == ["2"]);
+}
+
+#[test]
+fn utf16_with_bom() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("u16.log");
+    let mut b = vec![0xFF, 0xFE];
+    for u in "première\r\nzweite ✓\r\n".encode_utf16() {
+        b.extend_from_slice(&u.to_le_bytes());
+    }
+    fs::write(&p, &b).unwrap();
+    let eng = Engine::new();
+    let s = eng.open_file(&p, fast_opts());
+    wait_for("2 lines", || s.snapshot().line_count == 2);
+    assert_eq!(lines(&s), ["première", "zweite ✓"]);
+    assert_eq!(s.snapshot().encoding.name(), "utf-16le");
+}
+
+#[test]
+fn initial_tail_limit_skips_to_a_line_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("lim.log");
+    let mut text = String::new();
+    for i in 0..1000 {
+        text.push_str(&format!("row {i:04}\n"));
+    }
+    fs::write(&p, &text).unwrap();
+    let eng = Engine::new();
+    let s = eng.open_file(&p, SourceOptions { initial_tail_bytes: Some(95), ..fast_opts() });
+    wait_for("indexed", || s.snapshot().indexing.is_none() && s.snapshot().line_count > 0);
+    let l = lines(&s);
+    assert!(s.snapshot().partial_start);
+    assert_eq!(l.last().unwrap(), "row 0999");
+    assert!(l.len() <= 10, "{l:?}");
+    assert!(l[0].starts_with("row "), "first line must be whole: {:?}", l[0]);
+}
+
+#[test]
+fn long_lines_are_cut_for_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("long.log");
+    fs::write(&p, format!("{}\nshort\n", "x".repeat(100_000))).unwrap();
+    let eng = Engine::new();
+    let s = eng.open_file(&p, SourceOptions { max_line_bytes: 1000, ..fast_opts() });
+    wait_for("2 lines", || s.snapshot().line_count == 2);
+    let l = lines(&s);
+    assert!(l[0].starts_with(&"x".repeat(1000)));
+    assert!(l[0].contains("99000 more bytes"), "{}", &l[0][1000..]);
+    assert_eq!(l[1], "short");
+}
+
+#[test]
+fn ansi_codes_are_stripped() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("c.log");
+    fs::write(&p, "\x1b[32mINFO\x1b[0m ready\n").unwrap();
+    let eng = Engine::new();
+    let s = eng.open_file(&p, fast_opts());
+    wait_for("1", || lines(&s) == ["INFO ready"]);
+}
+
+#[test]
+fn stream_spool_compacts_and_keeps_newest() {
+    let eng = Engine::new();
+    let w = eng.open_stream("test stream", SourceOptions { spool_cap_bytes: 64 * 1024, ..fast_opts() }).unwrap();
+    let s = w.source().clone();
+    let spool = s.path().unwrap().to_path_buf();
+    for i in 0..20_000 {
+        w.append(format!("event {i:06}\n").as_bytes()).unwrap();
+    }
+    let snap = s.snapshot();
+    assert!(snap.dropped_lines > 0, "compaction should have dropped lines");
+    assert!(snap.bytes <= 64 * 1024, "spool stays under cap: {}", snap.bytes);
+    let l = lines(&s);
+    assert_eq!(l.last().unwrap(), "event 019999");
+    // Absolute numbering: dropped + relative index gives the original line number.
+    let first_no: u64 = l[0]["event ".len()..].parse().unwrap();
+    assert_eq!(first_no, snap.dropped_lines);
+    drop(w);
+    drop(s);
+    assert!(!spool.exists(), "spool removed when the source goes away");
+}
+
+#[test]
+fn local_command_stream() {
+    let eng = Engine::new();
+    let w = eng.open_stream("cmd", fast_opts()).unwrap();
+    let s = w.source().clone();
+    let _feed = ProcessFeed::spawn(w, "echo alpha& echo beta 1>&2& exit /b 3").unwrap();
+    wait_for("ended", || matches!(s.snapshot().status, Status::Ended(_)));
+    let l = lines(&s);
+    assert!(l.contains(&"alpha".to_string()), "{l:?}");
+    assert!(l.iter().any(|x| x.trim() == "beta"), "{l:?}");
+    assert!(l.last().unwrap().contains("exited with code 3"), "{l:?}");
+}
+
+#[test]
+fn filter_tracks_growth_and_find_wraps() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("f.log");
+    let mut w = writer(&p);
+    for i in 0..300 {
+        writeln!(w, "{} item {i}", if i % 3 == 0 { "ERROR" } else { "info" }).unwrap();
+    }
+    let eng = Engine::new();
+    let s: Arc<LogSource> = eng.open_file(&p, fast_opts());
+    wait_for("indexed", || s.snapshot().line_count == 300);
+    let spec = FilterSpec { include: vec![Matcher::new("error", MatchOptions::default()).unwrap()], exclude: vec![Matcher::new("item 3$", MatchOptions { regex: true, ..Default::default() }).unwrap()] };
+    let f = LineFilter::start(s.clone(), spec);
+    wait_for("filtered", || f.evaluated() == 300);
+    assert_eq!(f.len(), 99); // 100 errors minus "item 3"
+    writeln!(w, "ERROR late").unwrap();
+    wait_for("late match", || f.len() == 100);
+    assert_eq!(f.rows(99, 1), vec![300]);
+
+    let m = Matcher::new("item 150", MatchOptions::default()).unwrap();
+    let no = AtomicBool::new(false);
+    assert_eq!(tail_core::search::find(&s, &m, Some(10), true, &no), Some(150));
+    assert_eq!(tail_core::search::find(&s, &m, Some(200), true, &no), Some(150), "wraps");
+    assert_eq!(tail_core::search::find(&s, &m, Some(200), false, &no), Some(150));
+}
