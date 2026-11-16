@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.2 (2026-11-16)
+
+Fixes from two code reviews.
+
+- Command tabs run in a Windows job object: closing the tab ends the whole process tree (e.g. a
+  shell and the program it started), not just the direct child.
+- Wrapped lines no longer overlap, and the newest lines stay visible at the bottom while following.
+- Find from the top of a file now finds a match on the first line.
+- Find and filter on files in legacy encodings (UTF-16, windows-1252, …) match non-ASCII text.
+- Command/SSH output: the encoding is detected from the first output (BOM, UTF-16) and kept when the
+  buffer is compacted; a search interrupted by a reset or compaction is retried.
+- A stream that drops old lines no longer shifts the view in filtered or cleared panes.
+- Spool cleanup only removes buffers that no other Tailpane window has open.
+- Snippet values are inserted once (a value containing `{name}` is not expanded again), and single
+  quotes in values are escaped inside single-quoted arguments (PowerShell `''`, POSIX `'\''`).
+- Dragging a grid divider to the edge keeps both panes visible (also for very small splits).
+- The pane header highlight for Find/Filter updates when the bar is closed with Esc.
+- Profiles: names that differ only in punctuation or Unicode case no longer share an instance or
+  collide on disk; duplicate names stay within the length limit; a failed case-only rename is
+  rolled back; "already open" profiles that have just closed are started instead.
+- Settings › Profiles no longer reads the disk on every redraw; running status refreshes every 2 s.
+- Ctrl+L behaves like Ctrl+Shift+F: it opens the filter (or moves to it); Esc closes it.
+
 ## 0.3.1 (2026-11-15)
 
 - Settings › Profiles: open, create, duplicate (settings and tabs), rename, delete profiles; startup

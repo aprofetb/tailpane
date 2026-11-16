@@ -45,6 +45,7 @@ struct FindBar {
     message: Option<SharedString>,
     cancel: Arc<AtomicBool>,
     task: Option<Task<()>>,
+    _sub: Subscription,
 }
 
 struct FilterBar {
@@ -54,6 +55,7 @@ struct FilterBar {
     filter: Option<LineFilter>,
     error: Option<SharedString>,
     debounce: Option<Task<()>>,
+    _subs: Vec<Subscription>,
 }
 
 pub enum LogViewEvent {
@@ -65,6 +67,8 @@ pub enum LogViewEvent {
     PrefsChanged { wrap: Option<bool>, zoom: f32 },
     /// The view started following the end again (new lines count as seen).
     ReachedEnd,
+    /// The find or filter bar opened or closed.
+    BarsChanged,
 }
 
 pub const ZOOM_MIN: f32 = 0.5;
@@ -98,6 +102,10 @@ pub struct LogView {
     last_hbar: bool,
     /// `follow` as last reported to the app.
     reported_follow: bool,
+    /// Find/filter bar state as last reported (the pane header shows it).
+    reported_bars: (bool, bool),
+    /// Filter matches removed by stream drops, as last applied to `top`.
+    last_removed: u64,
     selecting: bool,
     find: Option<FindBar>,
     filter: Option<FilterBar>,
@@ -140,6 +148,8 @@ impl LogView {
             last_max_cols: 0,
             last_hbar: false,
             reported_follow: follow,
+            reported_bars: (false, false),
+            last_removed: 0,
             selecting: false,
             find: None,
             filter: None,
@@ -236,8 +246,7 @@ impl LogView {
                 InputEvent::PressEnter { shift, .. } => this.find_step(!*shift, window, cx),
                 _ => {}
             });
-            self._subs.push(sub);
-            self.find = Some(FindBar { input, opts: MatchOptions::default(), matcher: None, current: None, message: None, cancel: Arc::new(AtomicBool::new(false)), task: None });
+            self.find = Some(FindBar { input, opts: MatchOptions::default(), matcher: None, current: None, message: None, cancel: Arc::new(AtomicBool::new(false)), task: None, _sub: sub });
         }
         if let Some(f) = &self.find {
             // Prefill with a single selected line's text? Keep the last query instead.
@@ -272,7 +281,9 @@ impl LogView {
         let first_visible = {
             let snap = self.source.snapshot();
             let rows = self.lines_for_rows(if self.follow { self.max_top(&snap) } else { self.top }, 1);
-            rows.first().copied().map(|l| if forward { l.saturating_sub(1) } else { l })
+            // Forward search starts *after* `from`, so start before the first
+            // visible line; at line 0 that means "from the beginning" (None).
+            rows.first().copied().and_then(|l| if forward { l.checked_sub(1) } else { Some(l) })
         };
         let Some(f) = &mut self.find else { return };
         let Some(m) = f.matcher.clone() else { return };
@@ -333,13 +344,20 @@ impl LogView {
 
     /// The header's magnifier button: opens or closes the find bar.
     pub fn toggle_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(f) = self.find.take() {
-            f.cancel.store(true, Ordering::Relaxed);
-            self.focus.focus(window, cx);
-            cx.notify();
+        if self.find.is_some() {
+            self.close_find(window, cx);
         } else {
             self.on_find(&Find, window, cx);
         }
+    }
+
+    /// Closes the find bar (stopping a running search) and refocuses the view.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.find.take() {
+            f.cancel.store(true, Ordering::Relaxed);
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     pub fn find_open(&self) -> bool {
@@ -357,16 +375,17 @@ impl LogView {
         if let Some(t) = initial {
             include.update(cx, |s, cx| s.set_value(t.to_string(), window, cx));
         }
+        let mut subs = Vec::new();
         for inp in [&include, &exclude] {
-            let sub = cx.subscribe_in(inp, window, |this, _, ev: &InputEvent, _w, cx| {
+            subs.push(cx.subscribe_in(inp, window, |this, _, ev: &InputEvent, _w, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.schedule_filter(cx);
                 }
-            });
-            self._subs.push(sub);
+            }));
         }
         include.update(cx, |s, cx| s.focus(window, cx));
-        self.filter = Some(FilterBar { include, exclude, opts: MatchOptions::default(), filter: None, error: None, debounce: None });
+        self.filter = Some(FilterBar { include, exclude, opts: MatchOptions::default(), filter: None, error: None, debounce: None, _subs: subs });
+        self.last_removed = 0;
         if initial.is_some() {
             self.apply_filter(cx);
         }
@@ -402,7 +421,7 @@ impl LogView {
         let exc = fb.exclude.read(cx).value().to_string();
         let mut spec = FilterSpec::default();
         fb.error = None;
-        let mut add = |text: &str, out: &mut Vec<Matcher>, err: &mut Option<SharedString>| {
+        let add = |text: &str, out: &mut Vec<Matcher>, err: &mut Option<SharedString>| {
             if text.trim().is_empty() {
                 return;
             }
@@ -431,10 +450,7 @@ impl LogView {
 
     fn on_close_bars(&mut self, _: &CloseBars, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_some() {
-            if let Some(f) = &self.find {
-                f.cancel.store(true, Ordering::Relaxed);
-            }
-            self.find = None;
+            self.close_find(window, cx);
         } else if self.sel.is_some() {
             self.sel = None;
         } else if self.filter.is_some() {
@@ -506,6 +522,13 @@ impl LogView {
     // ------------------------------------------------------------- render
 
     fn sync_with_source(&mut self, snap: &Snapshot) {
+        if let Some(f) = self.filter.as_ref().and_then(|f| f.filter.as_ref()) {
+            let removed = f.removed_by_drop();
+            if removed > self.last_removed {
+                self.top = self.top.saturating_sub(removed - self.last_removed);
+                self.last_removed = removed;
+            }
+        }
         if snap.reset_epoch != self.last_epoch {
             self.last_epoch = snap.reset_epoch;
             self.last_dropped = snap.dropped_lines;
@@ -518,7 +541,12 @@ impl LogView {
         } else if snap.dropped_lines > self.last_dropped {
             let d = snap.dropped_lines - self.last_dropped;
             self.last_dropped = snap.dropped_lines;
-            self.top = self.top.saturating_sub(d);
+            // Rows are source lines (shift by d), lines after "clear" (rows do
+            // not change: clear_from shifts too), or filter matches (shifted
+            // below, by the number of matches the filter removed).
+            if !self.is_filtered() && self.clear_from.is_none() {
+                self.top = self.top.saturating_sub(d);
+            }
             self.sel = self.sel.and_then(|s| s.shifted(d));
             self.clear_from = self.clear_from.map(|c| c.saturating_sub(d));
             if let Some(f) = &mut self.find {
@@ -630,6 +658,11 @@ impl Render for LogView {
         let _took = Took(std::time::Instant::now());
         let snap = self.source.snapshot();
         self.sync_with_source(&snap);
+        let bars = (self.find.is_some(), self.filter.is_some());
+        if bars != self.reported_bars {
+            self.reported_bars = bars;
+            cx.emit(LogViewEvent::BarsChanged);
+        }
         if self.follow != self.reported_follow {
             self.reported_follow = self.follow;
             if self.follow {
@@ -732,6 +765,8 @@ impl Render for LogView {
                 let row = h_flex()
                     .id(("row", i))
                     .w_full()
+                    // Never squeeze a wrapped row (the column may be bottom-aligned).
+                    .flex_none()
                     .when(!wrap, |d| d.h(px(rh)))
                     .when(wrap, |d| d.min_h(px(rh)).items_start())
                     .when(selected, |d| d.bg(sel_bg))
@@ -786,7 +821,9 @@ impl Render for LogView {
                 rows.push(row.into_any_element());
             }
 
-            v_flex().w_full().children(rows).into_any_element()
+            // Wrapped rows are taller than one line; when following, align to
+            // the bottom so the newest lines stay visible (older ones clip at the top).
+            v_flex().w_full().when(self.follow, |d| d.h_full().justify_end()).children(rows).into_any_element()
         } else {
             // One multi-line text for all rows plus one for the gutter: far fewer
             // elements to lay out per frame than a row per line.
@@ -1133,11 +1170,7 @@ impl LogView {
             .when_some(f.message.clone(), |d, m| d.child(div().px_1().text_xs().text_color(theme.muted_foreground).child(m)))
             .child(Button::new("find-prev").xsmall().ghost().icon(IconName::ChevronUp).tooltip("Previous (Shift+F3)").on_click(cx.listener(|this, _, w, cx| this.find_step(false, w, cx))))
             .child(Button::new("find-next").xsmall().ghost().icon(IconName::ChevronDown).tooltip("Next (F3)").on_click(cx.listener(|this, _, w, cx| this.find_step(true, w, cx))))
-            .child(Button::new("find-close").xsmall().ghost().icon(IconName::Close).tooltip("Close (Esc)").on_click(cx.listener(|this, _, w, cx| {
-                this.find = None;
-                this.focus.focus(w, cx);
-                cx.notify();
-            })))
+            .child(Button::new("find-close").xsmall().ghost().icon(IconName::Close).tooltip("Close (Esc)").on_click(cx.listener(|this, _, w, cx| this.close_find(w, cx))))
     }
 
     fn render_filter_bar(&self, f: &FilterBar, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {

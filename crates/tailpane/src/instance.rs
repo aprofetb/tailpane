@@ -16,7 +16,10 @@ fn wide(s: &str) -> Vec<u16> {
 /// files for a profile of the same name in the normal folder.
 fn names(profile: &str) -> (Vec<u16>, Vec<u16>) {
     let user = std::env::var("USERNAME").unwrap_or_default();
-    let p = tail_app::store::safe_file_stem(profile).to_lowercase().replace(' ', "_");
+    // Hash the exact (case-insensitive) name: different names must never
+    // share an instance, even if they look alike ("a b" vs "a_b").
+    let fnv = |text: &str| text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    let p = format!("{:016x}", fnv(&profile.to_lowercase()));
     let dir = paths::config_dir().display().to_string().to_lowercase();
     // FNV-1a: stable across runs (the std hasher is randomly seeded).
     let h = dir.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));

@@ -135,6 +135,11 @@ struct Inner {
     reset_epoch: u64,
     last_reset: ResetReason,
     dropped_lines: u64,
+    /// Changes whenever line numbers change meaning (reset or compaction).
+    content_gen: u64,
+    /// Stream with automatic encoding whose encoding is decided from the
+    /// first data written (the spool is empty when it is attached).
+    detect_pending: bool,
     next_identity_check: Instant,
     next_poll: Instant,
     opened_once: bool,
@@ -173,6 +178,8 @@ impl LogSource {
                 reset_epoch: 0,
                 last_reset: ResetReason::None,
                 dropped_lines: 0,
+                content_gen: 0,
+                detect_pending: false,
                 next_identity_check: now,
                 next_poll: now,
                 opened_once: false,
@@ -251,6 +258,11 @@ impl LogSource {
         if let Some(w) = self.waker.lock().clone() {
             w();
         }
+    }
+
+    /// Changes whenever line numbers change meaning (reset or compaction).
+    pub fn content_gen(&self) -> u64 {
+        self.inner.lock().content_gen
     }
 
     /// Asks the UI to repaint without marking the source as changed.
@@ -334,6 +346,7 @@ impl LogSource {
         i.initial_target = if size > base { Some(size) } else { None };
         i.cache.clear();
         i.opened_once = true;
+        i.content_gen += 1;
         if reason != ResetReason::None {
             i.reset_epoch += 1;
             i.last_reset = reason;
@@ -426,6 +439,7 @@ impl LogSource {
             i.index = LineIndex::new(enc, i.bom.min(size));
             i.cache.clear();
             i.reset_epoch += 1;
+            i.content_gen += 1;
             i.last_reset = ResetReason::Truncated;
             i.dropped_lines = 0;
             changed = true;
@@ -578,7 +592,7 @@ impl LogSource {
             let (s, _) = i.index.block_range(block)?;
             let end_block = (to - 1) / STRIDE;
             let (_, e) = i.index.block_range(end_block)?;
-            (i.file.clone()?, i.index.encoding(), s, e, i.reset_epoch, block * STRIDE)
+            (i.file.clone()?, i.index.encoding(), s, e, i.content_gen, block * STRIDE)
         };
         let mut line = first_line;
         let _ = scan_lines(&file, enc, start_off, end_off, max_line, usize::MAX, |raw, _| {
@@ -592,7 +606,8 @@ impl LogSource {
             line += 1;
             keep
         });
-        if self.inner.lock().reset_epoch != epoch { None } else { Some(enc) }
+        // Line numbers changed meaning during the scan (reset or compaction).
+        if self.inner.lock().content_gen != epoch { None } else { Some(enc) }
     }
 
     pub fn encoding(&self) -> TextEncoding {
@@ -611,6 +626,7 @@ impl LogSource {
         let mut i = self.inner.lock();
         self.open_into(&mut i, path, ResetReason::None)?;
         i.status = Status::Connecting;
+        i.detect_pending = self.opts.lock().encoding.is_none();
         Ok(())
     }
 
@@ -620,6 +636,17 @@ impl LogSource {
     pub(crate) fn stream_appended(&self, data: &[u8], at: u64) {
         {
             let mut i = self.inner.lock();
+            // First output of an auto-encoding stream: decide the encoding
+            // from real data (BOM, UTF-16 pattern, UTF-8 validity).
+            if i.detect_pending && !data.is_empty() && at == 0 {
+                i.detect_pending = false;
+                let (enc, bom) = detect_encoding(data, None);
+                if enc != i.index.encoding() || bom > 0 {
+                    i.index = LineIndex::new(enc, bom);
+                    i.bom = bom;
+                    i.cache.clear();
+                }
+            }
             if i.index.scanned() == at && i.index.encoding().unit() == 1 && i.file.is_some() {
                 let before = i.index.block_count();
                 i.index.feed(data);
@@ -641,7 +668,12 @@ impl LogSource {
         let status = i.status.clone();
         let epoch = (i.reset_epoch, i.last_reset);
         let prev_dropped = i.dropped_lines;
+        // Keep the stream's encoding; the new spool starts mid-stream (no BOM).
+        let enc = i.index.encoding();
         self.open_into(&mut i, new_path, ResetReason::None)?;
+        i.index = LineIndex::new(enc, 0);
+        i.bom = 0;
+        i.detect_pending = false;
         i.reset_epoch = epoch.0;
         i.last_reset = epoch.1;
         i.dropped_lines = prev_dropped + dropped;

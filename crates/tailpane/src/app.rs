@@ -217,6 +217,7 @@ impl TailApp {
                 this.refresh_unread(&sid, cx);
             }
             LogViewEvent::ReachedEnd => this.refresh_unread(&sid, cx),
+            LogViewEvent::BarsChanged => cx.notify(),
             LogViewEvent::FilterChanged(f) => {
                 if let Some(s) = this.ws.session_mut(&sid) {
                     s.filter = f.clone();
@@ -1061,7 +1062,9 @@ impl TailApp {
                             }
                             let before: f32 = s[..d.ix].iter().sum();
                             let pair = s[d.ix] + s[d.ix + 1];
-                            let a = (frac - before).clamp(0.05, pair - 0.05);
+                            // Keep both panes at least 5% (or half the pair if it is smaller).
+                            let min = 0.05f32.min(pair / 2.0);
+                            let a = (frac - before).clamp(min, (pair - min).max(min));
                             s[d.ix] = a;
                             s[d.ix + 1] = pair - a;
                             this.ws.layout.set_sizes_at(&my_path, &s);

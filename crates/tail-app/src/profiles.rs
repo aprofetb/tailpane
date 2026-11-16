@@ -59,6 +59,26 @@ struct ProfileInfo {
     name: String,
 }
 
+/// A free name like "Profile 2" for a new profile.
+pub fn suggest_name(existing: &[String]) -> String {
+    (2..).map(|i| format!("Profile {i}")).find(|n| validate_name_in(n, existing).is_ok()).unwrap_or_else(|| "Profile".into())
+}
+
+/// A free name like "Prod copy" (or "Prod copy 2") for a duplicate,
+/// within the 40-character limit.
+pub fn duplicate_name(from: &str) -> String {
+    let list = list();
+    (1..)
+        .map(|i| {
+            let suffix = if i == 1 { " copy".to_string() } else { format!(" copy {i}") };
+            let room = 40usize.saturating_sub(suffix.chars().count());
+            let base: String = from.chars().take(room).collect();
+            format!("{}{suffix}", base.trim_end())
+        })
+        .find(|n| validate_name_in(n, &list).is_ok())
+        .unwrap()
+}
+
 /// Checks a new profile name. Returns the trimmed name or a reason.
 pub fn validate_name(name: &str) -> Result<String, String> {
     let n = name.trim();
@@ -68,7 +88,20 @@ pub fn validate_name(name: &str) -> Result<String, String> {
     if n.chars().count() > 40 {
         return Err("Use at most 40 characters".into());
     }
-    if exists(n) || list().iter().any(|x| x.eq_ignore_ascii_case(n)) {
+    validate_name_in(n, &list())
+}
+
+fn validate_name_in(name: &str, existing: &[String]) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("Enter a name".into());
+    }
+    if n.chars().count() > 40 {
+        return Err("Use at most 40 characters".into());
+    }
+    // exists() also catches different names that map to the same folder
+    // (e.g. "QA?" and "QA_").
+    if exists(n) || existing.iter().any(|x| x.to_lowercase() == n.to_lowercase()) {
         return Err(format!("A profile named \"{n}\" already exists"));
     }
     Ok(n.to_string())
@@ -113,10 +146,14 @@ pub fn rename(from: &str, to: &str) -> anyhow::Result<()> {
     // Case-only renames map to the same folder on Windows.
     let same = old.to_string_lossy().to_lowercase() == new.to_string_lossy().to_lowercase();
     if same && old != new {
-        // Go through a temporary name so the folder's case changes too.
+        // Go through a temporary name so the folder's case changes too; put
+        // it back if the second step fails (e.g. a file in it is open).
         let tmp = old.with_extension("renaming");
         std::fs::rename(&old, &tmp)?;
-        std::fs::rename(&tmp, &new)?;
+        if let Err(e) = std::fs::rename(&tmp, &new) {
+            let _ = std::fs::rename(&tmp, &old);
+            return Err(e.into());
+        }
     } else if !same {
         if new.exists() {
             anyhow::bail!("a profile named \"{to}\" already exists");
@@ -158,7 +195,7 @@ pub fn delete(name: &str) -> anyhow::Result<()> {
 /// Checks a new name for an existing profile (allows a case-only change).
 pub fn validate_rename(from: &str, to: &str) -> Result<String, String> {
     let n = to.trim();
-    if n.eq_ignore_ascii_case(from) && n != from && !n.is_empty() {
+    if n.to_lowercase() == from.to_lowercase() && n != from && !n.is_empty() {
         return Ok(n.to_string());
     }
     validate_name(n)
@@ -228,6 +265,19 @@ mod tests {
             assert!(list().contains(&"qa".to_string()), "case-only rename");
             assert_eq!(validate_rename("qa", "QA").unwrap(), "QA");
             assert!(validate_rename("qa", "Test copy").is_err());
+            // Non-ASCII case-only rename is allowed too.
+            create("émile", None).unwrap();
+            assert_eq!(validate_rename("émile", "Émile").unwrap(), "Émile");
+            // Different names that map to the same folder are rejected.
+            create("QA?", None).unwrap();
+            assert!(validate_name("QA_").is_err());
+            assert_eq!(duplicate_name("QA?"), "QA? copy");
+            create("QA_ copy", None).ok();
+            assert_ne!(duplicate_name("QA?"), "QA? copy", "folder QA_ copy is taken");
+            let long = "x".repeat(40);
+            create(&long, None).unwrap();
+            assert!(duplicate_name(&long).chars().count() <= 40);
+            assert_eq!(suggest_name(&list()), "Profile 2");
 
             delete("qa").unwrap();
             assert!(!list().contains(&"qa".to_string()));

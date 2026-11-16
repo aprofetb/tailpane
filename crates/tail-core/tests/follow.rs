@@ -260,3 +260,80 @@ fn filter_tracks_growth_and_find_wraps() {
     assert_eq!(tail_core::search::find(&s, &m, Some(200), true, &no), Some(150), "wraps");
     assert_eq!(tail_core::search::find(&s, &m, Some(200), false, &no), Some(150));
 }
+
+#[test]
+fn closing_a_command_tab_ends_the_whole_process_tree() {
+    // `ping` is started by cmd.exe and keeps the output pipes open. If only
+    // cmd.exe were killed, the stream would never end.
+    let eng = Engine::new();
+    let w = eng.open_stream("cmd", fast_opts()).unwrap();
+    let s = w.source().clone();
+    let feed = ProcessFeed::spawn(w, "ping -n 60 127.0.0.1").unwrap();
+    wait_for("first output", || s.snapshot().line_count >= 2);
+    let t = Instant::now();
+    drop(feed);
+    wait_for("ended after kill", || matches!(s.snapshot().status, Status::Ended(_)));
+    assert!(t.elapsed() < Duration::from_secs(5), "kill took {:?}", t.elapsed());
+}
+
+#[test]
+fn legacy_encoding_search_matches_non_ascii_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("w1252.log");
+    // "Fehler: Überlauf" in windows-1252 (Ü = 0xDC), then an ASCII line.
+    let mut bytes = b"Fehler: \xDCberlauf\nok line\n".to_vec();
+    bytes.truncate(bytes.len());
+    std::fs::write(&p, &bytes).unwrap();
+    let eng = Engine::new();
+    let s = eng.open_file(&p, SourceOptions { encoding: tail_core::TextEncoding::from_name("windows-1252"), ..fast_opts() });
+    wait_for("indexed", || s.snapshot().line_count == 2);
+    let m = Matcher::new("überlauf", MatchOptions::default()).unwrap();
+    let no = AtomicBool::new(false);
+    assert_eq!(tail_core::search::find(&s, &m, None, true, &no), Some(0));
+    let f = LineFilter::start(s.clone(), FilterSpec { include: vec![m], exclude: vec![] });
+    wait_for("filtered", || f.evaluated() == 2);
+    assert_eq!(f.rows(0, 10), vec![0]);
+}
+
+#[test]
+fn stream_encoding_is_detected_from_first_output_and_kept_after_compaction() {
+    let eng = Engine::new();
+    let w = eng.open_stream("utf16 tool", SourceOptions { spool_cap_bytes: 8 * 1024, ..fast_opts() }).unwrap();
+    let s = w.source().clone();
+    let enc = |t: &str| -> Vec<u8> { t.encode_utf16().flat_map(|u| u.to_le_bytes()).collect() };
+    let mut first = vec![0xFF, 0xFE];
+    first.extend(enc("héllo\n"));
+    w.append(&first).unwrap();
+    assert_eq!(s.snapshot().encoding.name(), "utf-16le");
+    for i in 0..1000 {
+        w.append(&enc(&format!("line {i:04}\n"))).unwrap();
+    }
+    let snap = s.snapshot();
+    assert!(snap.dropped_lines > 0, "compacted: {snap:?}");
+    assert_eq!(snap.encoding.name(), "utf-16le", "encoding kept after compaction");
+    let n = snap.line_count;
+    assert_eq!(&*s.read_lines(n - 1, 1)[0], "line 0999");
+}
+
+#[test]
+fn spool_cleanup_skips_spools_that_are_open() {
+    let dir = std::env::temp_dir().join("tailpane-spool");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A spool from "another process" that is still open.
+    let live = dir.join("999999-1.spool");
+    let mut o = OpenOptions::new();
+    o.write(true).create(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(7);
+    }
+    let held = o.open(&live).unwrap();
+    let stale = dir.join("999999-2.spool");
+    std::fs::write(&stale, b"x").unwrap();
+    let _eng = Engine::new(); // runs the cleanup
+    assert!(live.exists(), "open spool kept");
+    assert!(!stale.exists(), "unused spool removed");
+    drop(held);
+    let _ = std::fs::remove_file(&live);
+}

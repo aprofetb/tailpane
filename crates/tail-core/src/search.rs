@@ -49,13 +49,29 @@ impl Matcher {
     }
 
     pub fn is_match_raw(&self, enc: TextEncoding, raw: &[u8]) -> bool {
-        if enc.ascii_compatible() { self.bytes.is_match(raw) } else { self.text.is_match(&enc.decode(raw)) }
+        // The bytes regex matches UTF-8. Other encodings (even ASCII-compatible
+        // ones like windows-1252 or Shift_JIS) are decoded first, otherwise
+        // non-ASCII patterns never match and trail bytes can match falsely.
+        if enc == TextEncoding::Utf8 { self.bytes.is_match(raw) } else { self.text.is_match(&enc.decode(raw)) }
     }
 }
 
 /// Finds the next line matching `m`, starting after (`forward`) or before
 /// `from`, wrapping around once. Returns the line number.
 pub fn find(src: &LogSource, m: &Matcher, from: Option<u64>, forward: bool, cancel: &AtomicBool) -> Option<u64> {
+    // A stream may drop old lines while we scan; then numbers shift and the
+    // scan is repeated (a few times at most).
+    for _ in 0..3 {
+        let generation = src.content_gen();
+        let r = find_once(src, m, from, forward, cancel);
+        if src.content_gen() == generation {
+            return r;
+        }
+    }
+    None
+}
+
+fn find_once(src: &LogSource, m: &Matcher, from: Option<u64>, forward: bool, cancel: &AtomicBool) -> Option<u64> {
     let total = src.snapshot().line_count;
     if total == 0 {
         return None;
@@ -131,6 +147,8 @@ pub struct LineFilter {
 
 struct FilterShared {
     matches: RwLock<Vec<u64>>,
+    /// Matches removed because the stream dropped its oldest lines (cumulative).
+    removed_by_drop: AtomicU64,
     evaluated: AtomicU64,
     stop: AtomicBool,
     version: AtomicU64,
@@ -138,7 +156,7 @@ struct FilterShared {
 
 impl LineFilter {
     pub fn start(src: Arc<LogSource>, spec: FilterSpec) -> LineFilter {
-        let shared = Arc::new(FilterShared { matches: RwLock::new(Vec::new()), evaluated: AtomicU64::new(0), stop: AtomicBool::new(false), version: AtomicU64::new(0) });
+        let shared = Arc::new(FilterShared { matches: RwLock::new(Vec::new()), removed_by_drop: AtomicU64::new(0), evaluated: AtomicU64::new(0), stop: AtomicBool::new(false), version: AtomicU64::new(0) });
         let sh = shared.clone();
         thread::Builder::new().name("tail-filter".into()).spawn(move || filter_loop(src, spec, sh)).expect("spawn filter");
         LineFilter { shared }
@@ -168,6 +186,11 @@ impl LineFilter {
     pub fn version(&self) -> u64 {
         self.shared.version.load(Ordering::Acquire)
     }
+    /// Matches removed so far because old stream lines were dropped; the
+    /// view uses the change to keep its scroll position on the same rows.
+    pub fn removed_by_drop(&self) -> u64 {
+        self.shared.removed_by_drop.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for LineFilter {
@@ -191,7 +214,9 @@ fn filter_loop(src: Arc<LogSource>, spec: FilterSpec, sh: Arc<FilterShared>) {
             let d = snap.dropped_lines - dropped;
             dropped = snap.dropped_lines;
             let mut m = sh.matches.write();
+            let before = m.len();
             m.retain(|&l| l >= d);
+            sh.removed_by_drop.fetch_add((before - m.len()) as u64, Ordering::AcqRel);
             m.iter_mut().for_each(|l| *l -= d);
             let ev = sh.evaluated.load(Ordering::Acquire);
             sh.evaluated.store(ev.saturating_sub(d), Ordering::Release);

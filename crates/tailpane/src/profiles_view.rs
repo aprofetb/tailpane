@@ -17,20 +17,21 @@ enum Edit {
 }
 
 pub struct ProfilesView {
+    /// Cached so redraws (e.g. typing a name) do no disk or kernel calls.
+    names: Vec<String>,
+    running: Vec<bool>,
+    state: AppState,
     new_name: Entity<InputState>,
     rename_input: Entity<InputState>,
     edit: Edit,
     message: Option<(SharedString, bool)>,
     _subs: Vec<Subscription>,
-}
-
-fn suggest(existing: &[String]) -> String {
-    (2..).map(|i| format!("Profile {i}")).find(|n| !existing.iter().any(|e| e.eq_ignore_ascii_case(n))).unwrap()
+    _poll: Task<()>,
 }
 
 impl ProfilesView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("New profile name").default_value(suggest(&profiles::list())));
+        let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("New profile name").default_value(profiles::suggest_name(&profiles::list())));
         let rename_input = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
             cx.subscribe_in(&new_name, window, |this, _, ev: &InputEvent, w, cx| {
@@ -44,18 +45,52 @@ impl ProfilesView {
                 }
             }),
         ];
-        ProfilesView { new_name, rename_input, edit: Edit::None, message: None, _subs: subs }
+        // Other windows open and close on their own; recheck now and then.
+        let poll = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            if this.update(cx, |this, cx| this.refresh_running(cx)).is_err() {
+                break;
+            }
+        });
+        let mut v = ProfilesView { names: vec![], running: vec![], state: AppState::default(), new_name, rename_input, edit: Edit::None, message: None, _subs: subs, _poll: poll };
+        v.refresh(cx);
+        v
+    }
+
+    /// Re-reads the profile list and app state (after a change).
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.names = profiles::list();
+        self.state = AppState::load();
+        self.running = self.names.iter().map(|n| instance::is_running(n)).collect();
+        cx.notify();
+    }
+
+    fn refresh_running(&mut self, cx: &mut Context<Self>) {
+        let now: Vec<bool> = self.names.iter().map(|n| instance::is_running(n)).collect();
+        if now != self.running {
+            self.running = now;
+            cx.notify();
+        }
     }
 
     fn msg(&mut self, m: impl Into<SharedString>, err: bool, cx: &mut Context<Self>) {
         self.message = Some((m.into(), err));
-        cx.notify();
+        self.refresh(cx);
     }
 
     fn open(&mut self, name: &str, cx: &mut Context<Self>) {
         if instance::is_running(name) {
-            instance::hand_off(name, &[]);
-            self.msg(format!("\"{name}\" is already open; brought it to the front"), false, cx);
+            if instance::hand_off(name, &[]) {
+                self.msg(format!("\"{name}\" is already open; brought it to the front"), false, cx);
+            } else if !instance::is_running(name) {
+                // It closed in the meantime: start it instead.
+                match instance::launch_profile(name) {
+                    Ok(()) => self.msg(format!("Opening \"{name}\" in a new window…"), false, cx),
+                    Err(e) => self.msg(format!("Cannot start Tailpane: {e}"), true, cx),
+                }
+            } else {
+                self.msg(format!("Could not reach the \"{name}\" window; try again"), true, cx);
+            }
         } else {
             match instance::launch_profile(name) {
                 Ok(()) => self.msg(format!("Opening \"{name}\" in a new window…"), false, cx),
@@ -69,7 +104,7 @@ impl ProfilesView {
         match profiles::validate_name(&raw) {
             Ok(n) => match profiles::create(&n, None) {
                 Ok(()) => {
-                    let s = suggest(&profiles::list());
+                    let s = profiles::suggest_name(&profiles::list());
                     self.new_name.update(cx, |st, cx| st.set_value(s, window, cx));
                     self.msg(format!("Created \"{n}\" (empty). Use Open to start it."), false, cx);
                 }
@@ -80,8 +115,7 @@ impl ProfilesView {
     }
 
     fn duplicate(&mut self, from: &str, cx: &mut Context<Self>) {
-        let list = profiles::list();
-        let to = (1..).map(|i| if i == 1 { format!("{from} copy") } else { format!("{from} copy {i}") }).find(|n| !list.iter().any(|e| e.eq_ignore_ascii_case(n))).unwrap();
+        let to = profiles::duplicate_name(from);
         match profiles::duplicate(from, &to) {
             Ok(()) => self.msg(format!("Created \"{to}\" with the settings and tabs of \"{from}\""), false, cx),
             Err(e) => self.msg(format!("Cannot duplicate: {e}"), true, cx),
@@ -138,7 +172,7 @@ impl ProfilesView {
         if let Err(e) = st.save() {
             return self.msg(format!("Cannot save: {e}"), true, cx);
         }
-        cx.notify();
+        self.refresh(cx);
     }
 }
 
@@ -146,12 +180,12 @@ impl Render for ProfilesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let me = tail_app::paths::profile();
-        let state = AppState::load();
-        let names = profiles::list();
+        let state = self.state.clone();
+        let names = self.names.clone();
         let mut rows = v_flex().gap_1();
         for (i, name) in names.iter().enumerate() {
             let this_window = *name == me;
-            let running = this_window || instance::is_running(name);
+            let running = this_window || self.running.get(i).copied().unwrap_or(false);
             let is_default = name == DEFAULT;
             let startup = state.startup_profile.as_deref() == Some(name.as_str());
             let badge = |text: &'static str, strong: bool| {

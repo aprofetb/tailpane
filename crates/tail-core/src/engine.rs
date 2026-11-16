@@ -127,18 +127,28 @@ fn watch_loop(sh: Arc<Shared>) {
     }
 }
 
-/// Removes spool files left behind by earlier runs.
+/// True if another process has the file open. Spools are opened with
+/// delete sharing, so a delete would succeed even while in use; an exclusive
+/// open (no sharing at all) fails instead.
+fn in_use(path: &Path) -> bool {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(0);
+    }
+    o.open(path).is_err()
+}
+
+/// Removes spool files left behind by earlier runs (not open by anyone).
 fn cleanup_spools(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let me = format!("{}-", std::process::id());
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".spool") && !name.starts_with(&me) {
-            let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-            // A running instance keeps its spools fresh; only stale ones go.
-            if age.is_some_and(|a| a > Duration::from_secs(24 * 3600)) {
-                let _ = std::fs::remove_file(e.path());
-            }
+        if name.ends_with(".spool") && !name.starts_with(&me) && !in_use(&e.path()) {
+            let _ = std::fs::remove_file(e.path());
         }
     }
 }

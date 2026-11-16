@@ -79,11 +79,36 @@ pub fn placeholders(template: &str) -> Vec<String> {
     out
 }
 
-/// Replaces `{name}` with values. Unknown placeholders are left as typed.
+/// Replaces `{name}` with values in one pass (a value containing `{x}` is
+/// not expanded again). Unknown placeholders are left as typed. A value that
+/// sits inside single quotes in the template has its own single quotes
+/// escaped for the shell: `''` for PowerShell, `'\''` for POSIX shells.
 pub fn render_template(template: &str, params: &HashMap<String, String>) -> String {
-    let mut out = template.to_string();
-    for (k, v) in params {
-        out = out.replace(&format!("{{{k}}}"), v);
+    let lower = template.to_ascii_lowercase();
+    let powershell = lower.contains("powershell") || lower.contains("pwsh");
+    let mut out = String::with_capacity(template.len() + 32);
+    let mut in_single = false;
+    let mut rest = template;
+    while let Some(c) = rest.chars().next() {
+        if c == '{'
+            && let Some(end) = rest[1..].find('}')
+        {
+            let name = &rest[1..1 + end];
+            if let Some(v) = params.get(name) {
+                if in_single {
+                    out.push_str(&if powershell { v.replace('\'', "''") } else { v.replace('\'', "'\\''") });
+                } else {
+                    out.push_str(v);
+                }
+                rest = &rest[end + 2..];
+                continue;
+            }
+        }
+        if c == '\'' {
+            in_single = !in_single;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
     }
     out
 }
@@ -142,6 +167,18 @@ mod tests {
         assert_eq!(placeholders(t), vec!["path", "lines"]);
         let p: HashMap<String, String> = [("path".into(), r"C:\logs\a.log".into()), ("lines".into(), "200".into())].into();
         assert_eq!(render_template(t, &p), r#"Get-Content 'C:\logs\a.log' -Tail 200 -Wait # C:\logs\a.log {not a name} {}"#);
+    }
+
+    #[test]
+    fn values_are_not_expanded_twice_and_quotes_are_escaped() {
+        let p: HashMap<String, String> = [("path".into(), "/var/log/o'neil {lines}.log".into()), ("lines".into(), "50".into())].into();
+        // POSIX: '...' cannot contain ', so close, escape, reopen.
+        assert_eq!(render_template("tail -n {lines} -F '{path}'", &p), "tail -n 50 -F '/var/log/o'\\''neil {lines}.log'");
+        // PowerShell: '' inside a single-quoted string.
+        let ps = r#"powershell -Command "Get-Content -LiteralPath '{path}' -Tail {lines}""#;
+        assert_eq!(render_template(ps, &p), r#"powershell -Command "Get-Content -LiteralPath '/var/log/o''neil {lines}.log' -Tail 50""#);
+        // Outside quotes the value is used as is.
+        assert_eq!(render_template("echo {path}", &p), "echo /var/log/o'neil {lines}.log");
     }
 
     #[test]

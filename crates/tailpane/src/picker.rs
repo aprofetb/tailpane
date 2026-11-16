@@ -32,10 +32,6 @@ pub fn open(paths: Vec<PathBuf>, cx: &mut App) {
     }
 }
 
-/// A free name like "Profile 2" to prefill.
-fn suggest_name(existing: &[(String, bool)]) -> String {
-    (2..).map(|i| format!("Profile {i}")).find(|n| !existing.iter().any(|(e, _)| e.eq_ignore_ascii_case(n))).unwrap()
-}
 
 impl ProfilePicker {
     fn new(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -43,7 +39,7 @@ impl ProfilePicker {
             let running = crate::instance::is_running(&p);
             (p, running)
         }).collect();
-        let suggestion = suggest_name(&profiles);
+        let suggestion = profiles::suggest_name(&profiles.iter().map(|p| p.0.clone()).collect::<Vec<_>>());
         let new_name = cx.new(|cx| InputState::new(window, cx).default_value(suggestion).placeholder("Profile name"));
         let sub = cx.subscribe_in(&new_name, window, |this, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
