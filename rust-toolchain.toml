@@ -1,0 +1,5 @@
+# The Rust version Tailpane is built and tested with (also used by the
+# release workflow), so every build uses the same compiler.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"

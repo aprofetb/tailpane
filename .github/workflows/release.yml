@@ -1,0 +1,88 @@
+# Builds, tests and publishes Tailpane.
+#
+# - Push a tag like v0.5.0 (matching `version` in Cargo.toml): builds on a
+#   clean Windows machine, runs the tests, and creates a GitHub release with
+#   the zip, the exe and their SHA-256 checksums. The release notes are the
+#   matching section of CHANGELOG.md.
+# - "Run workflow" (manual): the same build and tests; the zip is kept as a
+#   workflow artifact, nothing is released.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (version from rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "Tag $env:GITHUB_REF_NAME does not match the version in Cargo.toml ($v)"
+          }
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: cargo build --release --locked -p tailpane
+
+      - name: Package
+        id: package
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $name = "tailpane-$v-windows-x64"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target/release/tailpane.exe, README.md, LICENSE, CHANGELOG.md $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+          Copy-Item target/release/tailpane.exe "tailpane-$v.exe"
+          $sums = foreach ($f in "$name.zip", "tailpane-$v.exe") { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f }
+          $sums | Set-Content SHA256SUMS.txt
+          # Release notes: this version's section of CHANGELOG.md.
+          $lines = Get-Content CHANGELOG.md
+          $start = ($lines | Select-String -Pattern "^## $([regex]::Escape($v))\b").LineNumber
+          if (-not $start) { throw "CHANGELOG.md has no section for $v" }
+          $body = @()
+          foreach ($l in $lines[$start..($lines.Count - 1)]) { if ($l -match '^## ') { break }; $body += $l }
+          $body += ""
+          $body += "Download ``$name.zip`` (or the single exe), unzip, and run ``tailpane.exe``: nothing to install."
+          $body += "Windows may show a SmartScreen warning because the exe is not signed yet: More info > Run anyway."
+          $body | Set-Content release-notes.md
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            ${{ steps.package.outputs.name }}.zip
+            SHA256SUMS.txt
+            release-notes.md
+
+      - name: Create GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          gh release create "$env:GITHUB_REF_NAME" "${{ steps.package.outputs.name }}.zip" "tailpane-$v.exe" SHA256SUMS.txt --title "Tailpane $v" --notes-file release-notes.md

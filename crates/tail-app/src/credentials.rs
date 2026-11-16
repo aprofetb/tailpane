@@ -76,10 +76,30 @@ pub fn delete(_: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Tests: true unless running on a CI machine whose session has no
+/// Credential Manager (hosted build agents). Always true on a desktop, so a
+/// broken store fails the tests there instead of being skipped.
+#[cfg(test)]
+pub(crate) fn usable_in_tests() -> bool {
+    if std::env::var_os("CI").is_none() {
+        return true;
+    }
+    let target = format!("Tailpane/probe/{}", crate::session::new_id());
+    let ok = store(&target, "probe", "x").is_ok();
+    let _ = delete(&target);
+    if !ok {
+        eprintln!("skipped: Windows Credential Manager is not available on this CI machine");
+    }
+    ok
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     #[test]
     fn round_trip() {
+        if !super::usable_in_tests() {
+            return;
+        }
         let target = format!("Tailpane/test/{}", crate::session::new_id());
         super::store(&target, "me", "pä$$wörd").unwrap();
         assert_eq!(super::load(&target).unwrap().as_deref(), Some("pä$$wörd"));

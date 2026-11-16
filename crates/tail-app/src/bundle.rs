@@ -433,6 +433,9 @@ mod tests {
 
     #[test]
     fn export_then_import_into_a_fresh_home() {
+        if !crate::credentials::usable_in_tests() {
+            return;
+        }
         let file = tempfile::NamedTempFile::with_suffix(".tailpane").unwrap();
         let host_id = format!("bundletest{}", crate::session::new_id());
         crate::with_test_home(|home| {

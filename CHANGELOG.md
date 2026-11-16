@@ -19,6 +19,8 @@ Profiles and saved layouts are replaced by one idea: workspaces.
 - Import/Export: settings, workspaces (with colours), hosts, host keys, themes. Files from older
   versions still import; their saved layouts become workspaces.
 - Export stops with a message if a saved password cannot be read, instead of leaving it out.
+- The exe no longer needs the Visual C++ Redistributable (the C runtime is built in).
+- MIT license. Releases are built and published by GitHub Actions (zip, exe, SHA-256 checksums).
 - Upgrading: profiles become workspaces, saved layouts become workspaces named after the layout, and
   the settings of the profile used last become the shared settings. The old per-profile settings are
   kept as `settings-before-0.5.json`, the old layouts folder as `layouts-before-0.5`.
