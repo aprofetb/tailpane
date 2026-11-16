@@ -10,11 +10,17 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Kernel object names for a profile (per Windows user session).
+/// Kernel object names for a profile (per Windows user session). They include
+/// a hash of the settings folder, so an instance using another folder
+/// (`TAILPANE_HOME`, e.g. a portable copy or a test) never claims or receives
+/// files for a profile of the same name in the normal folder.
 fn names(profile: &str) -> (Vec<u16>, Vec<u16>) {
     let user = std::env::var("USERNAME").unwrap_or_default();
     let p = tail_app::store::safe_file_stem(profile).to_lowercase().replace(' ', "_");
-    (wide(&format!("Local\\Tailpane-{user}-{p}-instance")), wide(&format!("Local\\Tailpane-{user}-{p}-open")))
+    let dir = paths::config_dir().display().to_string().to_lowercase();
+    // FNV-1a: stable across runs (the std hasher is randomly seeded).
+    let h = dir.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    (wide(&format!("Local\\Tailpane-{user}-{h:016x}-{p}-instance")), wide(&format!("Local\\Tailpane-{user}-{h:016x}-{p}-open")))
 }
 
 fn inbox_of(profile: &str) -> PathBuf {

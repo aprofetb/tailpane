@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.2 (2026-11-15)
+
+- New theme: Dim (soft dark), lower contrast than Dark.
+- Fix: switching back to Light/Dark after another theme kept that theme's colours (the built-in
+  themes were dropped whenever the themes folder was reloaded).
+- Fix: a tab's new-line count now clears as soon as it is shown or scrolled to the end, even when
+  no new lines arrive.
+- The pane filter button is labelled "Filter".
+- Instances that use a different settings folder (TAILPANE_HOME) no longer share profile locks.
+
 ## 0.2.1 (2026-11-15)
 
 - Session info dialog: (i) button in each pane header, tab menu › Info…, Ctrl+I. Shows the file path

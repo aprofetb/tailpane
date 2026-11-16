@@ -214,7 +214,9 @@ impl TailApp {
                 if let Some(p) = this.ws.layout.pane_of(&sid) {
                     this.focus_pane(p, cx);
                 }
+                this.refresh_unread(&sid, cx);
             }
+            LogViewEvent::ReachedEnd => this.refresh_unread(&sid, cx),
             LogViewEvent::FilterChanged(f) => {
                 if let Some(s) = this.ws.session_mut(&sid) {
                     s.filter = f.clone();
@@ -283,6 +285,8 @@ impl TailApp {
     }
 
     fn show_session(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let id_for_unread = id.clone();
+        cx.defer_in(window, move |this, _, cx| this.refresh_unread(&id_for_unread, cx));
         let pane = match self.ws.layout.pane_of(id) {
             Some(p) => p,
             None => {
@@ -342,6 +346,22 @@ impl TailApp {
 
     // ------------------------------------------------------------ updates
 
+    /// Clears a tab's new-line count if it is on screen and at the end. Runs
+    /// immediately on focus or scroll, not only when new lines arrive.
+    fn refresh_unread(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let shown = self.ws.layout.pane_of(id).is_some();
+        if let Some(l) = self.live.get_mut(id)
+            && shown
+            && l.unread > 0
+            && l.view.read(cx).at_end()
+        {
+            let snap = l.source.snapshot();
+            l.seen = snap.dropped_lines + snap.line_count;
+            l.unread = 0;
+            cx.notify();
+        }
+    }
+
     /// Updates unread counts and repaints changed panes. Returns how long to
     /// wait before the next update (adaptive when visible logs are very busy).
     fn on_sources_changed(&mut self, cx: &mut Context<Self>) -> u64 {
@@ -364,7 +384,8 @@ impl TailApp {
                 l.source.set_poll_interval(Duration::from_millis(if shown { fast_ms } else { slow_ms }));
             }
             let version = l.source.version();
-            if version == l.version {
+            // Also revisit tabs that still show a count while on screen.
+            if version == l.version && !(shown && l.unread > 0) {
                 continue;
             }
             l.version = version;
@@ -1093,7 +1114,7 @@ impl TailApp {
                         v2.focus_handle(cx).focus(w, cx);
                         w.dispatch_action(Box::new(Find), cx);
                     })))
-                    .child(Button::new(("filter", pane as usize)).xsmall().ghost().icon(IconName::Eye).tooltip("Filter lines (Ctrl+Shift+F)").on_click(cx.listener(move |_, _, w, cx| {
+                    .child(Button::new(("filter", pane as usize)).xsmall().ghost().icon(IconName::Eye).label("Filter").tooltip("Show or hide lines matching text or a regex (Ctrl+Shift+F)").on_click(cx.listener(move |_, _, w, cx| {
                         v3.focus_handle(cx).focus(w, cx);
                         w.dispatch_action(Box::new(ToggleFilter), cx);
                     })))

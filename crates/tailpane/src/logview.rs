@@ -63,6 +63,8 @@ pub enum LogViewEvent {
     FilterChanged(Option<String>),
     /// Per-pane wrap or zoom changed (persisted with the session).
     PrefsChanged { wrap: Option<bool>, zoom: f32 },
+    /// The view started following the end again (new lines count as seen).
+    ReachedEnd,
 }
 
 pub const ZOOM_MIN: f32 = 0.5;
@@ -94,6 +96,8 @@ pub struct LogView {
     last_max_cols: usize,
     /// The horizontal scrollbar was shown last frame (it takes a row's space).
     last_hbar: bool,
+    /// `follow` as last reported to the app.
+    reported_follow: bool,
     selecting: bool,
     find: Option<FindBar>,
     filter: Option<FilterBar>,
@@ -135,6 +139,7 @@ impl LogView {
             last_wrap: false,
             last_max_cols: 0,
             last_hbar: false,
+            reported_follow: follow,
             selecting: false,
             find: None,
             filter: None,
@@ -594,6 +599,12 @@ impl Render for LogView {
         let _took = Took(std::time::Instant::now());
         let snap = self.source.snapshot();
         self.sync_with_source(&snap);
+        if self.follow != self.reported_follow {
+            self.reported_follow = self.follow;
+            if self.follow {
+                cx.emit(LogViewEvent::ReachedEnd);
+            }
+        }
         let cfg = cx.global::<UiConfig>();
         let s = &cfg.settings;
         let font_size = (s.font_size * self.zoom).max(4.0);

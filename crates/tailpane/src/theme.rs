@@ -10,6 +10,7 @@ use crate::highlight::Slot;
 
 pub const LIGHT: &str = "Tailpane Light";
 pub const DARK: &str = "Tailpane Dark";
+pub const DIM: &str = "Tailpane Dim";
 
 const BUILTIN: &str = include_str!("../themes/tailpane.json");
 
@@ -68,7 +69,29 @@ pub fn init(cx: &mut App) {
     if !readme.exists() {
         let _ = std::fs::write(&readme, README);
     }
-    let _ = ThemeRegistry::watch_dir(dir, cx, |_cx| {});
+    let _ = ThemeRegistry::watch_dir(dir, cx, |cx| restore_builtins(cx));
+    // Every reload of the themes folder rebuilds the registry from the
+    // library defaults plus the folder, dropping the built-in themes.
+    cx.observe_global::<ThemeRegistry>(|cx| {
+        if !ThemeRegistry::global(cx).themes().contains_key(&SharedString::from(LIGHT)) {
+            restore_builtins(cx);
+        }
+    })
+    .detach();
+}
+
+/// Puts the built-in themes back and re-applies the chosen theme.
+fn restore_builtins(cx: &mut App) {
+    if !ThemeRegistry::global(cx).themes().contains_key(&SharedString::from(LIGHT))
+        && let Err(e) = ThemeRegistry::global_mut(cx).load_themes_from_str(BUILTIN)
+    {
+        eprintln!("built-in themes failed to load: {e}");
+        return;
+    }
+    if cx.has_global::<crate::live::UiConfig>() {
+        let setting = cx.global::<crate::live::UiConfig>().settings.theme.clone();
+        apply(&setting, None, cx);
+    }
 }
 
 fn config(name: &str, cx: &App) -> Option<Rc<ThemeConfig>> {
@@ -81,10 +104,11 @@ pub fn choices(cx: &App) -> Vec<(SharedString, SharedString)> {
         ("system".into(), "Follow system (light/dark)".into()),
         ("light".into(), "Light".into()),
         ("dark".into(), "Dark".into()),
+        (DIM.into(), "Dim (soft dark)".into()),
     ];
     for t in ThemeRegistry::global(cx).sorted_themes() {
         let n = t.name.to_string();
-        if n != LIGHT && n != DARK {
+        if n != LIGHT && n != DARK && n != DIM {
             v.push((n.clone().into(), n.into()));
         }
     }
@@ -105,10 +129,22 @@ pub fn apply(setting: &str, window: Option<&mut Window>, cx: &mut App) {
                     t.dark_theme = d;
                 }
             }
-            match setting {
-                "light" => Theme::change(ThemeMode::Light, window, cx),
-                "dark" => Theme::change(ThemeMode::Dark, window, cx),
-                _ => Theme::sync_system_appearance(window, cx),
+            // Changing only the mode would keep colours left over from a
+            // previously applied theme, so apply the whole theme each time.
+            let mode = match setting {
+                "light" => ThemeMode::Light,
+                "dark" => ThemeMode::Dark,
+                _ => ThemeMode::from(cx.window_appearance()),
+            };
+            let cfg = if mode == ThemeMode::Dark { config(DARK, cx) } else { config(LIGHT, cx) };
+            match cfg {
+                Some(cfg) => {
+                    Theme::update(cx, |t| t.apply_config(&cfg));
+                    if let Some(w) = window {
+                        w.refresh();
+                    }
+                }
+                None => Theme::change(mode, window, cx),
             }
         }
         name => match config(name, cx) {
@@ -147,3 +183,4 @@ pub fn slot_color(slot: Slot, cx: &App) -> Hsla {
 pub fn is_dark(cx: &App) -> bool {
     cx.theme().is_dark()
 }
+

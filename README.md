@@ -13,7 +13,7 @@ A fast log tail viewer for Windows 11.
 - Remote logs over SSH: host profiles (password or key file, secrets in Windows Credential Manager),
   command snippets with `{placeholders}`, host-key check, automatic reconnect.
 - Local command tabs (output of any command, e.g. `kubectl logs -f`).
-- Light and dark themes, follow-system, and extra themes as JSON files.
+- Light, Dark and Dim (soft dark) themes, follow-system, and extra themes as JSON files.
 - Find, include/exclude filter, highlight rules, go to line, clear view.
 - Text selection like an editor: drag selects characters, Alt+drag a rectangle, the line-number
   gutter selects whole lines, double-click a word, triple-click a line.
