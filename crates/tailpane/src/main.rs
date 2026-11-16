@@ -3,6 +3,7 @@
 
 mod actions;
 mod app;
+mod backup_view;
 mod dialogs;
 mod highlight;
 mod info;
@@ -13,6 +14,7 @@ mod picker;
 mod selection;
 mod settings_view;
 mod theme;
+mod theme_editor;
 
 use std::path::PathBuf;
 

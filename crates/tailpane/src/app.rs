@@ -624,6 +624,11 @@ impl TailApp {
 
     pub fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_settings = !self.show_settings;
+        if !self.show_settings
+            && let Some(sv) = &self.settings_view
+        {
+            sv.update(cx, |sv, cx| sv.leave_theme_editor(window, cx));
+        }
         if self.show_settings && self.settings_view.is_none() {
             let me = cx.entity().downgrade();
             let snippets = self.hosts.snippets.clone();
@@ -1114,7 +1119,7 @@ impl TailApp {
                         v2.focus_handle(cx).focus(w, cx);
                         w.dispatch_action(Box::new(Find), cx);
                     })))
-                    .child(Button::new(("filter", pane as usize)).xsmall().ghost().icon(IconName::Eye).label("Filter").tooltip("Show or hide lines matching text or a regex (Ctrl+Shift+F)").on_click(cx.listener(move |_, _, w, cx| {
+                    .child(Button::new(("filter", pane as usize)).xsmall().ghost().icon(IconName::Eye).tooltip("Show or hide lines matching text or a regex (Ctrl+Shift+F)").on_click(cx.listener(move |_, _, w, cx| {
                         v3.focus_handle(cx).focus(w, cx);
                         w.dispatch_action(Box::new(ToggleFilter), cx);
                     })))

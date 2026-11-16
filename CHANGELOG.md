@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 (2026-11-15)
+
+- Theme editor (Settings › Themes): live preview, save as theme file, edit or delete user themes;
+  accent hover/pressed shades derived automatically.
+- Import/Export (Settings › Import / Export) of settings, hosts and snippets, layouts, host keys and
+  themes; SSH secrets optionally included, encrypted with Argon2id + XChaCha20-Poly1305.
+- The pane filter button is icon-only again.
+
 ## 0.2.2 (2026-11-15)
 
 - New theme: Dim (soft dark), lower contrast than Dark.

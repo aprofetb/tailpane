@@ -14,6 +14,9 @@ A fast log tail viewer for Windows 11.
   command snippets with `{placeholders}`, host-key check, automatic reconnect.
 - Local command tabs (output of any command, e.g. `kubectl logs -f`).
 - Light, Dark and Dim (soft dark) themes, follow-system, and extra themes as JSON files.
+- Theme editor (Settings › Themes): start from any theme, change colours with a live preview, save.
+- Import/Export (Settings › Import / Export): one `.tailpane` file with settings, hosts, layouts,
+  host keys and themes; SSH passwords optionally included, encrypted with an export password.
 - Find, include/exclude filter, highlight rules, go to line, clear view.
 - Text selection like an editor: drag selects characters, Alt+drag a rectangle, the line-number
   gutter selects whole lines, double-click a word, triple-click a line.
@@ -96,6 +99,37 @@ Settings › Appearance › Theme: Follow system, Light, Dark, or any installed 
 contains a `README.txt` with a complete example. The format is the gpui-component theme set
 (`{"name": ..., "themes": [{"name": ..., "mode": "dark", "colors": {...}}]}`); every colour is optional.
 Highlight-rule colours come from the theme palette (`base.red`, `base.yellow`, ...), so rules suit any theme.
+
+## Import / Export
+
+Settings › Import / Export writes one `.tailpane` JSON file with any of: settings of all profiles,
+SSH hosts and snippets, saved layouts, trusted host keys, user themes. Ticking "Include SSH passwords"
+asks for an export password (8+ characters); the passwords and key passphrases are then encrypted with
+XChaCha20-Poly1305 using a key derived from that password with Argon2id (64 MiB, 3 passes). The rest of
+the file is not encrypted. There is no way to recover the export password.
+
+Import shows what the file contains and lets you pick parts. Settings replace the settings of the same
+profile (missing profiles are created); hosts, snippets, layouts and themes with the same id or name are
+replaced and others added; host keys are added if missing. A wrong password stops the import before
+anything is changed.
+
+## Theme editor
+
+Settings › Themes: choose a theme to start from, click any colour (window, accent, tabs, controls,
+log-level colours) to change it; the whole window previews the result. Save writes a theme file to the
+themes folder and selects it. Saved themes can be edited again or deleted from the same screen.
+Leaving the screen without saving restores the selected theme.
+
+## tail-bench
+
+`targetelease	ail-bench.exe` generates test logs and measures the engine:
+
+| Command | What it does |
+|---|---|
+| `tail-bench gen <file> <MB>` | Writes a synthetic log of that size (timestamps, levels, workers, request ids, some `status=500`) |
+| `tail-bench write <dir> <files> <lines/s> <seconds>` | Appends to `live-NN.log` files at a combined rate — a live workload to watch in Tailpane |
+| `tail-bench index <file>` | Opens the file with the engine; reports time to the first visible lines, full index time and speed, index memory |
+| `tail-bench search <file> <regex>` | Scans the whole file for a regex; reports hits and throughput |
 
 ## Settings
 

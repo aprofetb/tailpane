@@ -3,6 +3,7 @@
 //! Everything here is plain data with JSON persistence, so the UI layer can
 //! be replaced without touching settings, sessions or saved layouts.
 
+pub mod bundle;
 pub mod credentials;
 pub mod layout;
 pub mod paths;

@@ -13,7 +13,7 @@ use tail_app::{HighlightRule, InitialLoad, Settings, TabPosition};
 use crate::app::TailApp;
 use crate::live::{UiConfig, update_settings};
 
-const SECTIONS: [&str; 6] = ["Appearance", "Reading", "Behaviour", "Highlighting", "Remote", "About"];
+const SECTIONS: [&str; 8] = ["Appearance", "Themes", "Reading", "Behaviour", "Highlighting", "Remote", "Import / Export", "About"];
 const COLORS: [&str; 11] = ["error", "warning", "info", "success", "muted", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"];
 
 struct RuleInputs {
@@ -31,6 +31,8 @@ struct SnippetInputs {
 pub struct SettingsView {
     app: WeakEntity<TailApp>,
     section: usize,
+    theme_editor: Option<Entity<crate::theme_editor::ThemeEditor>>,
+    backup: Option<Entity<crate::backup_view::BackupView>>,
     font: Entity<InputState>,
     font_size: Entity<InputState>,
     line_height: Entity<InputState>,
@@ -64,6 +66,8 @@ impl SettingsView {
         let mut v = SettingsView {
             app,
             section: 0,
+            theme_editor: None,
+            backup: None,
             font: mk(s.font_family.clone(), window, cx),
             font_size: mk(s.font_size.to_string(), window, cx),
             line_height: mk(s.line_height.to_string(), window, cx),
@@ -235,6 +239,34 @@ fn check(id: &'static str, value: bool, set: fn(&mut Settings, bool)) -> impl In
     })
 }
 
+impl SettingsView {
+    fn set_section(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let leaving_themes = SECTIONS[self.section] == "Themes" && SECTIONS[i] != "Themes";
+        self.section = i;
+        match SECTIONS[i] {
+            "Themes" if self.theme_editor.is_none() => self.theme_editor = Some(cx.new(|cx| crate::theme_editor::ThemeEditor::new(window, cx))),
+            "Import / Export" if self.backup.is_none() => {
+                let app = self.app.clone();
+                self.backup = Some(cx.new(|cx| crate::backup_view::BackupView::new(app, window, cx)));
+            }
+            _ => {}
+        }
+        if leaving_themes {
+            self.leave_theme_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Drops an unsaved theme preview (back to the theme chosen in settings).
+    pub fn leave_theme_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.theme_editor.take() {
+            let _ = e;
+            let setting = cx.global::<UiConfig>().settings.theme.clone();
+            crate::theme::apply(&setting, Some(window), cx);
+        }
+    }
+}
+
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -247,8 +279,8 @@ impl Render for SettingsView {
         let mut nav = v_flex().w(px(180.)).flex_none().gap_0p5().p_2().border_r_1().border_color(theme.border).h_full();
         for (i, name) in SECTIONS.iter().enumerate() {
             let sel = i == self.section;
-            nav = nav.child(Button::new(("sec", i)).w_full().small().when(sel, |b| b.primary()).when(!sel, |b| b.ghost()).label(*name).on_click(cx.listener(move |this, _, _, cx| {
-                this.section = i;
+            nav = nav.child(Button::new(("sec", i)).w_full().small().when(sel, |b| b.primary()).when(!sel, |b| b.ghost()).label(*name).on_click(cx.listener(move |this, _, w, cx| {
+                this.set_section(i, w, cx);
                 cx.notify();
             })));
         }
@@ -257,8 +289,8 @@ impl Render for SettingsView {
             let _ = app.update(cx, |a, cx| a.toggle_settings(w, cx));
         }));
 
-        let body: AnyElement = match self.section {
-            0 => {
+        let body: AnyElement = match SECTIONS[self.section] {
+            "Appearance" => {
                 let themes = crate::theme::choices(cx);
                 let theme_opts: Vec<(String, SharedString)> = themes.into_iter().map(|(k, l)| (k.to_string(), l)).collect();
                 v_flex()
@@ -274,7 +306,11 @@ impl Render for SettingsView {
                     .child(row("Status bar", None, check("status", s.show_status_bar, |s, v| s.show_status_bar = v), cx))
                     .into_any_element()
             }
-            1 => {
+            "Themes" => match &self.theme_editor {
+                Some(e) => e.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            "Reading" => {
                 let enc_opts: Vec<(String, SharedString)> = crate::dialogs::ENCODINGS.iter().map(|(k, l)| (k.to_string(), SharedString::from(*l))).collect();
                 let whole = s.initial_load == InitialLoad::WholeFile;
                 v_flex()
@@ -291,7 +327,7 @@ impl Render for SettingsView {
                     .child(row("Stream buffer per tab (MB)", Some("SSH and command output kept on disk; the oldest half is dropped when full."), div().w(px(110.)).child(Input::new(&self.stream_mb).small()), cx))
                     .into_any_element()
             }
-            2 => {
+            "Behaviour" => {
                 let mut layouts: Vec<(Option<String>, SharedString)> = vec![(None, "Last session".into())];
                 layouts.extend(SavedLayout::list().into_iter().map(|n| (Some(n.clone()), n.into())));
                 v_flex()
@@ -318,7 +354,7 @@ impl Render for SettingsView {
                     .child(row("Clear recent files", None, Button::new("clear-recent").small().outline().label("Clear").on_click(|_, _, cx| update_settings(cx, |s| s.recent_files.clear())), cx))
                     .into_any_element()
             }
-            3 => {
+            "Highlighting" => {
                 let mut list = v_flex().gap_2();
                 for (i, (r, ri)) in s.highlight_rules.iter().zip(self.rules.iter()).enumerate() {
                     let r = r.clone();
@@ -390,7 +426,7 @@ impl Render for SettingsView {
                     )
                     .into_any_element()
             }
-            4 => {
+            "Remote" => {
                 let app = self.app.clone();
                 let app2 = self.app.clone();
                 let mut list = v_flex().gap_2();
@@ -434,6 +470,10 @@ impl Render for SettingsView {
                     })))
                     .into_any_element()
             }
+            "Import / Export" => match &self.backup {
+                Some(b) => b.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             _ => {
                 let dir = tail_app::paths::config_dir();
                 let themes = tail_app::paths::themes_dir();
