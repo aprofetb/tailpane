@@ -16,6 +16,8 @@ mod selection;
 mod settings_view;
 mod theme;
 mod theme_editor;
+mod pip;
+mod winutil;
 
 use std::path::PathBuf;
 
@@ -45,22 +47,27 @@ pub static RENDERS_VIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 pub static RENDER_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static VIEW_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The kit's icons plus Tailpane's own (`icons/wrap-text.svg`).
+/// The kit's icons plus Tailpane's own (Lucide icons the kit does not bundle).
 struct TailAssets;
+
+macro_rules! own_icons {
+    ($($name:literal),* $(,)?) => {
+        const OWN_ICONS: &[(&str, &[u8])] = &[$((concat!("icons/", $name, ".svg"), include_bytes!(concat!("../assets/icons/", $name, ".svg")))),*];
+    };
+}
+own_icons!("wrap-text", "app-window", "picture-in-picture-2", "pin", "pin-off", "settings-2", "external-link");
 
 impl AssetSource for TailAssets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        match path {
-            "icons/wrap-text.svg" => Ok(Some(std::borrow::Cow::Borrowed(include_bytes!("../assets/icons/wrap-text.svg")))),
-            _ => gpui_kit::assets::Assets.load(path),
+        match OWN_ICONS.iter().find(|(p, _)| *p == path) {
+            Some((_, bytes)) => Ok(Some(std::borrow::Cow::Borrowed(bytes))),
+            None => gpui_kit::assets::Assets.load(path),
         }
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         let mut v = gpui_kit::assets::Assets.list(path)?;
-        if "icons/wrap-text.svg".starts_with(path) {
-            v.push("icons/wrap-text.svg".into());
-        }
+        v.extend(OWN_ICONS.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| SharedString::from(*p)));
         Ok(v)
     }
 }

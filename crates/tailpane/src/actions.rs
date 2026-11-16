@@ -46,6 +46,9 @@ gpui_kit::actions!(
         ScrollLineStart,
         OpenProfile,
         SessionInfo,
+        ToggleAlwaysOnTop,
+        FloatTab,
+        PipTab,
     ]
 );
 
@@ -96,5 +99,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-0", ZoomReset, Some(LOG_CTX)),
         KeyBinding::new("shift-home", ScrollLineStart, Some(LOG_CTX)),
         KeyBinding::new("ctrl-i", SessionInfo, None),
+        KeyBinding::new("ctrl-shift-a", ToggleAlwaysOnTop, None),
+        KeyBinding::new("ctrl-shift-n", FloatTab, None),
+        KeyBinding::new("ctrl-shift-p", PipTab, None),
     ]);
 }

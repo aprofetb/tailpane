@@ -327,6 +327,29 @@ impl LayoutNode {
         }
     }
 
+    /// Merges children `ix` and `ix + 1` of the split at `path`: one of them
+    /// (`keep_first` = the first) takes the other's place and size; the
+    /// neighbours keep theirs. Returns false if there is no such split.
+    pub fn merge_at(&mut self, path: &[usize], ix: usize, keep_first: bool) -> bool {
+        let mut n = &mut *self;
+        for &i in path {
+            match n {
+                LayoutNode::Split { children, .. } if i < children.len() => n = &mut children[i],
+                _ => return false,
+            }
+        }
+        let LayoutNode::Split { children, sizes, .. } = n else { return false };
+        if ix + 1 >= children.len() || sizes.len() != children.len() {
+            return false;
+        }
+        let (keep, gone) = if keep_first { (ix, ix + 1) } else { (ix + 1, ix) };
+        sizes[keep] += sizes[gone];
+        children.remove(gone);
+        sizes.remove(gone);
+        self.collapse();
+        true
+    }
+
     /// Repairs a tree loaded from disk: sizes, unique ids, collapsed splits,
     /// and drops sessions that are not in `known`.
     pub fn repair(&mut self, known: &[Session]) {
@@ -498,6 +521,24 @@ mod tests {
 
     fn s(x: &str) -> SessionId {
         x.to_string()
+    }
+
+    #[test]
+    fn merge_gives_the_space_to_the_neighbour_only() {
+        let mut l = LayoutNode::pane(1, Some(s("a")));
+        l.split_pane(1, DropZone::Right, 2, None);
+        l.split_pane(2, DropZone::Right, 3, Some(s("c")));
+        l.set_sizes_at(&[], &[0.2, 0.3, 0.5]);
+        // Merge a|empty: a takes the empty pane's 30%, c keeps 50%.
+        assert!(l.merge_at(&[], 0, true));
+        let LayoutNode::Split { children, sizes, .. } = &l else { panic!() };
+        assert_eq!(children.len(), 2);
+        assert!((sizes[0] - 0.5).abs() < 1e-5 && (sizes[1] - 0.5).abs() < 1e-5, "{sizes:?}");
+        // Merging the last two keeps the second one; the split collapses to one pane.
+        assert!(l.merge_at(&[], 0, false));
+        assert_eq!(l, LayoutNode::pane(3, Some(s("c"))));
+        // Nothing to merge in a single pane.
+        assert!(!l.merge_at(&[], 0, true));
     }
 
     #[test]

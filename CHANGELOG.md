@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0 (2026-11-16)
+
+- Floating copy of a tab: a movable, resizable card over the grid with its own find, filter, wrap,
+  zoom and follow (pane header button, tab menu, Ctrl+Shift+N). Several at once.
+- Picture in picture: a tab in a small borderless window that stays on top of other apps, without a
+  taskbar button (pane header button, tab menu, Ctrl+Shift+P, or from a floating copy). Its own
+  filter (the bar folds into a chip), opacity, and a border flash on new lines (any line, or only lines
+  it shows); "show in Tailpane" and close buttons. Defaults in Settings › Behaviour.
+- Floating copies and PiP windows are restored with their position, size and view settings.
+- Keep the main window on top of other apps: title bar pin, Ctrl+Shift+A, Settings › Behaviour.
+- Merge two panes: middle-click or Ctrl+click the divider between them. An empty pane gives its space
+  to the other side; if both show a log, a dialog asks which one stays (the other tab stays open).
+- Closing the main window now quits Tailpane (PiP windows included).
+- Fix: pressing Enter in the remote log dialog opened nothing and closed the dialog; it now opens the
+  log (or keeps the dialog open and says what is missing).
+- Fix: "Open remote log…" in SSH hosts now preselects the host selected there.
+- Enter in the SSH hosts form saves the host instead of closing the dialog.
+
 ## 0.3.2 (2026-11-16)
 
 Fixes from two code reviews.

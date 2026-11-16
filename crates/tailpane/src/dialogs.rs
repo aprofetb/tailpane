@@ -265,11 +265,13 @@ struct RemoteForm {
 }
 
 impl RemoteForm {
-    fn new(app: WeakEntity<TailApp>, target: Option<PaneId>, hosts: HostsFile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(app: WeakEntity<TailApp>, target: Option<PaneId>, hosts: HostsFile, host_id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The host chosen elsewhere (e.g. selected in Manage hosts), else the first.
+        let host_ix = host_id.and_then(|id| hosts.hosts.iter().position(|h| h.id == id)).or((!hosts.hosts.is_empty()).then_some(0));
         let first = hosts.snippets.first().map(|s| s.template.clone()).unwrap_or_default();
         let template = cx.new(|cx| InputState::new(window, cx).default_value(first).placeholder("Command with {placeholders}"));
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Tab title (optional)"));
-        let mut f = RemoteForm { app, target, host_ix: (!hosts.hosts.is_empty()).then_some(0), hosts, snippet_ix: 0, template: template.clone(), params: vec![], title, remembered: HashMap::new(), _subs: vec![] };
+        let mut f = RemoteForm { app, target, host_ix, hosts, snippet_ix: 0, template: template.clone(), params: vec![], title, remembered: HashMap::new(), _subs: vec![] };
         let sub = cx.subscribe_in(&template, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.rebuild_params(window, cx);
@@ -401,18 +403,32 @@ impl Render for RemoteForm {
 }
 
 pub fn open_remote(app: &mut TailApp, target: Option<PaneId>, window: &mut Window, cx: &mut Context<TailApp>) {
+    open_remote_for(app, target, None, window, cx);
+}
+
+/// The remote-log dialog with `host_id` preselected (if it exists).
+pub fn open_remote_for(app: &mut TailApp, target: Option<PaneId>, host_id: Option<&str>, window: &mut Window, cx: &mut Context<TailApp>) {
     let hosts = app.hosts().clone();
     if hosts.hosts.is_empty() {
         manage_hosts(app, window, cx);
         return;
     }
     let me = cx.entity().downgrade();
-    let form = cx.new(|cx| RemoteForm::new(me, target, hosts, window, cx));
+    let form = cx.new(|cx| RemoteForm::new(me, target, hosts, host_id, window, cx));
     // Focus the first placeholder field (usually {path}).
     let first_input = form.read(cx).params.first().map(|p| p.1.clone()).unwrap_or_else(|| form.read(cx).template.clone());
     window.open_dialog(cx, move |d, _, _| {
-        let f = form.clone();
-        d.title("Open remote log (SSH)").w(px(720.)).child(form.clone()).footer(footer("Open", move |window, cx| f.update(cx, |f, cx| f.submit(window, cx))))
+        let (f, f2) = (form.clone(), form.clone());
+        d.title("Open remote log (SSH)")
+            .w(px(720.))
+            .child(form.clone())
+            .footer(footer("Open", move |window, cx| f.update(cx, |f, cx| f.submit(window, cx))))
+            // Enter in any field opens the log (submit closes the dialog when
+            // the form is valid; otherwise it stays open with a message).
+            .on_ok(move |_, window, cx| {
+                f2.update(cx, |f, cx| f.submit(window, cx));
+                false
+            })
     });
     focus_after_open(first_input, window);
 }
@@ -612,7 +628,16 @@ pub fn manage_hosts(app: &mut TailApp, window: &mut Window, cx: &mut Context<Tai
     let first = form.read(cx).name.clone();
     window.open_dialog(cx, move |d, _, _| {
         let me = me.clone();
-        d.title("SSH hosts").w(px(760.)).child(form.clone()).footer(
+        let (f_ok, f_open) = (form.clone(), form.clone());
+        d.title("SSH hosts")
+            .w(px(760.))
+            .child(form.clone())
+            // Enter in a field saves the host (and keeps the dialog open).
+            .on_ok(move |_, window, cx| {
+                f_ok.update(cx, |f, cx| f.save(window, cx));
+                false
+            })
+            .footer(
             h_flex()
                 .w_full()
                 .justify_between()
@@ -622,10 +647,15 @@ pub fn manage_hosts(app: &mut TailApp, window: &mut Window, cx: &mut Context<Tai
                         .gap_2()
                         .child(Button::new("hosts-close").label("Close").on_click(|_, w, cx| w.close_dialog(cx)))
                         .child(Button::new("hosts-open").primary().label("Open remote log…").on_click(move |_, window, cx| {
+                            // Preselect the host selected in this dialog.
+                            let host_id = {
+                                let f = f_open.read(cx);
+                                f.sel.and_then(|i| f.hosts.hosts.get(i)).map(|h| h.id.clone())
+                            };
                             window.close_dialog(cx);
                             let _ = me.update(cx, |this, cx| {
                                 if !this.hosts().hosts.is_empty() {
-                                    open_remote(this, None, window, cx)
+                                    open_remote_for(this, None, host_id.as_deref(), window, cx)
                                 }
                             });
                         })),

@@ -115,6 +115,72 @@ pub fn new_id() -> SessionId {
     format!("{:x}{:04x}", t, C.fetch_add(1, Ordering::Relaxed) & 0xffff)
 }
 
+/// Per-view state of a floating card or PiP window (a second view of a tab).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewPrefs {
+    pub follow: bool,
+    /// Include text of the line filter.
+    pub filter: Option<String>,
+    pub wrap: Option<bool>,
+    pub zoom: f32,
+}
+
+impl Default for ViewPrefs {
+    fn default() -> Self {
+        ViewPrefs { follow: true, filter: None, wrap: None, zoom: 1.0 }
+    }
+}
+
+/// Position and size in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// A floating copy of a tab, drawn over the grid (position relative to the grid area).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FloatPane {
+    pub id: u64,
+    pub session: SessionId,
+    pub rect: Rect,
+    #[serde(default)]
+    pub view: ViewPrefs,
+}
+
+/// What makes a PiP window flash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FlashOn {
+    /// Any new line in the log, shown or not.
+    AnyLine,
+    /// Only new lines the PiP shows (lines matching its filter; all new
+    /// lines when it has no filter).
+    #[default]
+    Shown,
+}
+
+/// A picture-in-picture window: a tab in a small always-on-top window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PipPane {
+    pub id: u64,
+    pub session: SessionId,
+    /// Screen position and size (`None` = default corner).
+    #[serde(default)]
+    pub rect: Option<Rect>,
+    #[serde(default = "one")]
+    pub opacity: f32,
+    #[serde(default = "yes")]
+    pub flash: bool,
+    #[serde(default)]
+    pub flash_on: FlashOn,
+    #[serde(default)]
+    pub view: ViewPrefs,
+}
+
 /// What is open right now: tab order, grid, and which tab is active.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -125,6 +191,17 @@ pub struct Workspace {
     pub active: Option<SessionId>,
     /// Name of the saved layout this workspace came from, if any.
     pub layout_name: Option<String>,
+    /// Floating copies of tabs over the grid.
+    pub floats: Vec<FloatPane>,
+    /// Picture-in-picture windows.
+    pub pips: Vec<PipPane>,
+}
+
+impl Workspace {
+    /// A free id for a new floating card or PiP window.
+    pub fn next_extra_id(&self) -> u64 {
+        self.floats.iter().map(|f| f.id).chain(self.pips.iter().map(|p| p.id)).max().unwrap_or(0) + 1
+    }
 }
 
 impl Workspace {
@@ -142,6 +219,9 @@ impl Workspace {
         let mut seen = std::collections::HashSet::new();
         self.sessions.retain(|s| seen.insert(s.id.clone()));
         self.layout.repair(&self.sessions);
+        let ids: std::collections::HashSet<&str> = self.sessions.iter().map(|s| s.id.as_str()).collect();
+        self.floats.retain(|f| ids.contains(f.session.as_str()));
+        self.pips.retain(|p| ids.contains(p.session.as_str()));
         if self.active.as_ref().is_some_and(|a| !self.sessions.iter().any(|s| &s.id == a)) {
             self.active = None;
         }
@@ -166,6 +246,8 @@ impl Workspace {
     pub fn remove(&mut self, id: &str) {
         self.sessions.retain(|s| s.id != id);
         self.layout.clear_session(id);
+        self.floats.retain(|f| f.session != id);
+        self.pips.retain(|p| p.session != id);
         if self.active.as_deref() == Some(id) {
             self.active = None;
         }
@@ -186,7 +268,7 @@ impl Workspace {
 
     pub fn from_saved(l: crate::layout::SavedLayout) -> Workspace {
         let active = l.layout.panes().iter().find_map(|p| p.1.cloned());
-        let mut w = Workspace { sessions: l.sessions, layout: l.layout, active, layout_name: Some(l.name) };
+        let mut w = Workspace { sessions: l.sessions, layout: l.layout, active, layout_name: Some(l.name), ..Default::default() };
         w.repair();
         w
     }
@@ -218,6 +300,31 @@ mod tests {
         assert_eq!(Workspace::load().layout, w.layout);
         SavedLayout::delete("My grid: prod").unwrap();
         assert!(SavedLayout::list().is_empty());
+    }
+
+    #[test]
+    fn floats_and_pips_follow_their_tab() {
+        let mut w = Workspace::default();
+        let a = w.add(Session::new(SourceSpec::Command { command_line: "a".into() }));
+        let b = w.add(Session::new(SourceSpec::Command { command_line: "b".into() }));
+        w.floats.push(FloatPane { id: 1, session: a.clone(), rect: Rect { x: 1.0, y: 2.0, w: 300.0, h: 200.0 }, view: ViewPrefs::default() });
+        w.pips.push(PipPane { id: 2, session: a.clone(), rect: None, opacity: 0.8, flash: true, flash_on: FlashOn::Shown, view: ViewPrefs { filter: Some("ERROR".into()), ..Default::default() } });
+        w.pips.push(PipPane { id: 3, session: b.clone(), rect: None, opacity: 1.0, flash: false, flash_on: FlashOn::AnyLine, view: ViewPrefs::default() });
+        assert_eq!(w.next_extra_id(), 4);
+        // Saved and loaded unchanged; older files without these fields load too.
+        let json = serde_json::to_string(&w).unwrap();
+        assert_eq!(serde_json::from_str::<Workspace>(&json).unwrap(), w);
+        let old: Workspace = serde_json::from_str(r#"{"sessions":[],"pips":[{"id":1,"session":"x"}]}"#).unwrap();
+        assert_eq!(old.pips[0].opacity, 1.0);
+        assert!(old.pips[0].flash && old.pips[0].view.follow);
+        // Closing a tab closes its floating copies and PiP windows.
+        w.remove(&a);
+        assert!(w.floats.is_empty());
+        assert_eq!(w.pips.len(), 1);
+        // Repair drops entries for tabs that no longer exist.
+        w.sessions.clear();
+        w.repair();
+        assert!(w.pips.is_empty());
     }
 
     #[test]

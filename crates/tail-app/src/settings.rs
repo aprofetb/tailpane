@@ -90,6 +90,12 @@ pub struct Settings {
     /// Saved layout opened at startup instead of the last session.
     pub startup_layout: Option<String>,
     pub confirm_close_remote: bool,
+    /// Keep the main window above other apps (title bar pin).
+    pub always_on_top: bool,
+    /// Defaults for new picture-in-picture windows.
+    pub pip_opacity: f32,
+    pub pip_flash: bool,
+    pub pip_flash_on: crate::session::FlashOn,
     pub highlight_rules: Vec<HighlightRule>,
     pub recent_files: Vec<PathBuf>,
     pub recent_limit: usize,
@@ -122,11 +128,22 @@ impl Default for Settings {
             restore_session: true,
             startup_layout: None,
             confirm_close_remote: true,
+            always_on_top: false,
+            pip_opacity: 1.0,
+            pip_flash: true,
+            pip_flash_on: crate::session::FlashOn::Shown,
             highlight_rules: default_highlight_rules(),
             recent_files: Vec::new(),
             recent_limit: 20,
         }
     }
+}
+
+/// PiP opacity range: never fully invisible.
+pub const OPACITY_MIN: f32 = 0.2;
+
+pub fn clamp_opacity(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(OPACITY_MIN, 1.0) } else { 1.0 }
 }
 
 pub fn default_highlight_rules() -> Vec<HighlightRule> {
@@ -171,6 +188,7 @@ impl Settings {
         self.sidebar_width = self.sidebar_width.clamp(120.0, 600.0);
         self.tab_width = self.tab_width.clamp(1, 16);
         self.recent_limit = self.recent_limit.clamp(0, 100);
+        self.pip_opacity = clamp_opacity(self.pip_opacity);
         if self.font_family.trim().is_empty() {
             self.font_family = "Cascadia Mono".into();
         }

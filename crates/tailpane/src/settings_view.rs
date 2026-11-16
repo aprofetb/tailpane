@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tail_app::layout::SavedLayout;
 use tail_app::remote::Snippet;
-use tail_app::{HighlightRule, InitialLoad, Settings, TabPosition};
+use tail_app::{FlashOn, HighlightRule, InitialLoad, Settings, TabPosition};
 
 use crate::app::TailApp;
 use crate::live::{UiConfig, update_settings};
@@ -340,6 +340,21 @@ impl Render for SettingsView {
                     .child(row("Open at startup", None, chips("startup", layouts, &s.startup_layout, |s, v| s.startup_layout = v), cx))
                     .child(row("Recent files kept", None, div().w(px(90.)).child(Input::new(&self.recent_limit).small()), cx))
                     .child(row("Clear recent files", None, Button::new("clear-recent").small().outline().label("Clear").on_click(|_, _, cx| update_settings(cx, |s| s.recent_files.clear())), cx))
+                    .child(row("Keep window on top", Some("Stay above other apps (title bar pin, Ctrl+Shift+A)."), check("ontop", s.always_on_top, |s, v| s.always_on_top = v), cx))
+                    .child(div().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).child("PICTURE IN PICTURE (defaults for new PiP windows; each window has its own in its ⚙ options)"))
+                    .child(row(
+                        "Opacity",
+                        Some("Lower lets you see what is behind the PiP window."),
+                        chips("pip-opacity", [100u8, 90, 80, 70, 60, 50, 40].into_iter().map(|p| (p, SharedString::from(format!("{p}%")))).collect(), &((s.pip_opacity * 100.0).round() as u8), |s, v| s.pip_opacity = v as f32 / 100.0),
+                        cx,
+                    ))
+                    .child(row("Flash on new lines", Some("The PiP border lights up briefly when new lines arrive."), check("pip-flash", s.pip_flash, |s, v| s.pip_flash = v), cx))
+                    .child(row(
+                        "Flash for",
+                        Some("“Lines shown” ignores lines the PiP filter hides; without a filter both are the same."),
+                        chips("pip-flash-on", vec![(FlashOn::Shown, "Lines shown in the PiP".into()), (FlashOn::AnyLine, "Any new line".into())], &s.pip_flash_on, |s, v| s.pip_flash_on = v),
+                        cx,
+                    ))
                     .into_any_element()
             }
             "Highlighting" => {

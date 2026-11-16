@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tail_app::layout::SavedLayout;
 use tail_app::remote::HostsFile;
-use tail_app::{Axis, DropZone, LayoutNode, PaneId, Session, SessionId, Settings, SourceSpec, TabPosition, Workspace};
+use tail_app::{Axis, DropZone, FloatPane, LayoutNode, PaneId, PipPane, Rect, Session, SessionId, Settings, SourceSpec, TabPosition, ViewPrefs, Workspace};
 use tail_core::{Engine, LogSource, Status};
 
 use crate::actions::*;
@@ -35,6 +35,52 @@ impl Render for DragGhost {
         div().px_3().py_1().rounded(px(6.)).bg(t.popover).border_1().border_color(t.drag_border).text_sm().text_color(t.popover_foreground).shadow_md().child(self.0.clone())
     }
 }
+
+/// Dragging a floating card's header (move) or its corner (resize).
+#[derive(Clone)]
+pub struct FloatDrag {
+    id: u64,
+    resize: bool,
+}
+
+/// Where a floating-card drag started: mouse position and the card's rect then.
+#[derive(Clone, Copy)]
+struct FloatGrab {
+    id: u64,
+    mouse: Point<Pixels>,
+    rect: Rect,
+}
+
+struct EmptyGhost;
+impl Render for EmptyGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// A floating copy of a tab: its own view of the same source.
+struct FloatLive {
+    id: u64,
+    session: SessionId,
+    view: Entity<LogView>,
+    _sub: Subscription,
+}
+
+/// A picture-in-picture window.
+struct PipLive {
+    id: u64,
+    session: SessionId,
+    window: AnyWindowHandle,
+    /// Only for pushing changes to the PiP (never read it from app code
+    /// the PiP can trigger).
+    pip: Entity<crate::pip::PipView>,
+    /// The PiP's log view (read this, not `pip`: the PiP may be mid-update
+    /// when it calls back into the app).
+    view: Entity<LogView>,
+}
+
+const FLOAT_MIN_W: f32 = 260.0;
+const FLOAT_MIN_H: f32 = 120.0;
 
 /// A divider between two children of a split.
 #[derive(Clone)]
@@ -90,6 +136,12 @@ pub struct TailApp {
     settings_view: Option<Entity<crate::settings_view::SettingsView>>,
     save_task: Option<Task<()>>,
     last_update: std::time::Instant,
+    floats: Vec<FloatLive>,
+    float_grab: Option<FloatGrab>,
+    pips: Vec<PipLive>,
+    main_window: AnyWindowHandle,
+    /// Always-on-top state last applied to the main window.
+    applied_on_top: bool,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -169,6 +221,11 @@ impl TailApp {
             settings_view: None,
             save_task: None,
             last_update: std::time::Instant::now(),
+            floats: Vec::new(),
+            float_grab: None,
+            pips: Vec::new(),
+            main_window: window.window_handle(),
+            applied_on_top: false,
             _tasks: tasks,
             _subs: subs,
         };
@@ -176,14 +233,30 @@ impl TailApp {
         for s in &sessions {
             app.start_live(s, window, cx);
         }
+        for f in app.ws.floats.clone() {
+            app.start_float(&f, window, cx);
+        }
+        // Windows are opened once this one is fully set up.
+        cx.defer_in(window, |this, window, cx| {
+            for p in this.ws.pips.clone() {
+                this.start_pip(&p, cx);
+            }
+            this.apply_on_top(window, cx);
+        });
         if !initial_paths.is_empty() {
             app.open_paths(initial_paths, None, window, cx);
         }
-        cx.on_app_quit(|this, _cx| {
+        cx.on_app_quit(|this, cx| {
+            this.sync_extra_prefs(cx);
             this.save_now();
             async {}
         })
         .detach();
+        // Closing the main window ends the app, PiP windows included.
+        window.on_window_should_close(cx, |_, cx| {
+            cx.quit();
+            true
+        });
         app
     }
 
@@ -285,7 +358,7 @@ impl TailApp {
         self.show_session(id, window, cx);
     }
 
-    fn show_session(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_session(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
         let id_for_unread = id.clone();
         cx.defer_in(window, move |this, _, cx| this.refresh_unread(&id_for_unread, cx));
         let pane = match self.ws.layout.pane_of(id) {
@@ -319,6 +392,7 @@ impl TailApp {
         if let Some(l) = self.live.remove(id) {
             self.engine.close(&l.source);
         }
+        self.drop_extras(|s| s == id, cx);
         if let Some(s) = self.ws.session(id).cloned() {
             self.closed.push(s);
             if self.closed.len() > 20 {
@@ -350,11 +424,11 @@ impl TailApp {
     /// Clears a tab's new-line count if it is on screen and at the end. Runs
     /// immediately on focus or scroll, not only when new lines arrive.
     fn refresh_unread(&mut self, id: &SessionId, cx: &mut Context<Self>) {
-        let shown = self.ws.layout.pane_of(id).is_some();
+        let in_grid = self.ws.layout.pane_of(id).is_some();
+        let extra_at_end = self.extra_views(id, cx).iter().any(|v| v.read(cx).at_end());
         if let Some(l) = self.live.get_mut(id)
-            && shown
             && l.unread > 0
-            && l.view.read(cx).at_end()
+            && ((in_grid && l.view.read(cx).at_end()) || extra_at_end)
         {
             let snap = l.source.snapshot();
             l.seen = snap.dropped_lines + snap.line_count;
@@ -378,8 +452,18 @@ impl TailApp {
         };
         let mut tabs_changed = false;
         let active = if cx.global::<UiConfig>().settings.show_status_bar { self.active_session() } else { None };
+        // Floating copies and PiP windows of each tab.
+        let mut extras: HashMap<SessionId, Vec<Entity<LogView>>> = HashMap::new();
+        for f in &self.floats {
+            extras.entry(f.session.clone()).or_default().push(f.view.clone());
+        }
+        for p in &self.pips {
+            extras.entry(p.session.clone()).or_default().push(p.view.clone());
+        }
         for (id, l) in self.live.iter_mut() {
-            let shown = visible.contains(id);
+            let in_grid = visible.contains(id);
+            let extra = extras.get(id);
+            let shown = in_grid || extra.is_some();
             if l.fast_poll != Some(shown) {
                 l.fast_poll = Some(shown);
                 l.source.set_poll_interval(Duration::from_millis(if shown { fast_ms } else { slow_ms }));
@@ -392,7 +476,7 @@ impl TailApp {
             l.version = version;
             let snap = l.source.snapshot();
             let abs = snap.dropped_lines + snap.line_count;
-            let at_end = shown && l.view.read(cx).at_end();
+            let at_end = (in_grid && l.view.read(cx).at_end()) || extra.is_some_and(|v| v.iter().any(|v| v.read(cx).at_end()));
             // Until the first full index is done, everything counts as existing content.
             let loading = snap.indexing.is_some() || matches!(snap.status, Status::Opening);
             let initialising = !l.ready || loading;
@@ -406,7 +490,7 @@ impl TailApp {
             if initialising || at_end {
                 l.seen = abs;
             }
-            if shown {
+            if in_grid {
                 new_visible += abs.saturating_sub(l.last_abs).min(10_000);
                 visible_rows += l.view.read(cx).visible_rows();
             }
@@ -416,8 +500,11 @@ impl TailApp {
                 tabs_changed = true;
             }
             l.unread = unread;
-            if shown {
+            if in_grid {
                 l.view.update(cx, |_, cx| cx.notify());
+            }
+            for v in extra.into_iter().flatten() {
+                v.update(cx, |_, cx| cx.notify());
             }
         }
         // The root (tabs, status bar) only re-renders when something it shows changed.
@@ -455,12 +542,29 @@ impl TailApp {
             l.fast_poll = None; // re-apply poll intervals
             l.view.update(cx, |_, cx| cx.notify());
         }
+        for f in &self.floats {
+            f.view.update(cx, |_, cx| cx.notify());
+        }
+        for p in &self.pips {
+            p.view.update(cx, |_, cx| cx.notify());
+        }
+        self.apply_on_top(window, cx);
         self.engine.kick();
         let _ = s.save();
         cx.notify();
     }
 
-    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+    /// Pins the main window on top (or not), as the setting says.
+    fn apply_on_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = self.settings(cx).always_on_top;
+        if on != self.applied_on_top {
+            self.applied_on_top = on;
+            crate::winutil::set_topmost(window, on);
+        }
+    }
+
+    pub fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        self.sync_extra_prefs(cx);
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(800)).await;
             let _ = this.update(cx, |this, _| this.save_now());
@@ -496,6 +600,69 @@ impl TailApp {
         self.ws.active = self.active_session();
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// Merges the two grid cells on both sides of divider `ix` of the split
+    /// at `path`: an empty pane gives its space to its neighbour; two panes
+    /// that both show a log ask which one to keep (the other tab stays open).
+    fn merge_at(&mut self, path: &[usize], ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(LayoutNode::Split { axis, children, .. }) = node_at(&self.ws.layout, path) else { return };
+        let pane = |n: Option<&LayoutNode>| match n {
+            Some(LayoutNode::Pane { id, session }) => Some((*id, session.clone())),
+            _ => None,
+        };
+        let (a, b) = (pane(children.get(ix)), pane(children.get(ix + 1)));
+        let row = *axis == Axis::Row;
+        match (a, b) {
+            // An empty pane gives its space to the other side (a pane or a split).
+            (Some((_, None)), _) => self.merge_cells(path, ix, false, cx),
+            (_, Some((_, None))) => self.merge_cells(path, ix, true, cx),
+            (Some((_, Some(sa))), Some((_, Some(sb)))) => {
+                let title = |id: &SessionId| self.ws.session(id).map(|s| self.title_of(s)).unwrap_or_default();
+                let (ta, tb) = (title(&sa), title(&sb));
+                let (la, lb) = if row { ("left", "right") } else { ("top", "bottom") };
+                let me = cx.entity().downgrade();
+                let path = path.to_vec();
+                window.open_dialog(cx, move |d, _, _| {
+                    let (m1, m2) = (me.clone(), me.clone());
+                    let (p1, p2) = (path.clone(), path.clone());
+                    d.title("Merge panes")
+                        .w(px(520.))
+                        .child(div().text_sm().child(format!("Both panes show a log. Which one should fill the merged pane? The other one stays open in the tab list.
+
+{la}: {ta}
+{lb}: {tb}")))
+                        .footer(
+                            h_flex()
+                                .w_full()
+                                .justify_end()
+                                .gap_2()
+                                .child(Button::new("merge-cancel").label("Cancel").on_click(|_, w, cx| w.close_dialog(cx)))
+                                .child(Button::new("merge-a").label(format!("Keep {la}")).on_click(move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    let _ = m1.update(cx, |this, cx| this.merge_cells(&p1, ix, true, cx));
+                                }))
+                                .child(Button::new("merge-b").primary().label(format!("Keep {lb}")).on_click(move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    let _ = m2.update(cx, |this, cx| this.merge_cells(&p2, ix, false, cx));
+                                })),
+                        )
+                });
+            }
+            _ => window.push_notification(Notification::info("Merging works on two single panes side by side. Merge the panes inside the split first."), cx),
+        }
+    }
+
+    fn merge_cells(&mut self, path: &[usize], ix: usize, keep_first: bool, cx: &mut Context<Self>) {
+        if self.ws.layout.merge_at(path, ix, keep_first) {
+            if !self.ws.layout.contains_pane(self.focused_pane) {
+                self.focused_pane = self.ws.layout.panes()[0].0;
+            }
+            self.ws.active = self.active_session();
+            self.ws.layout_name = None;
+            self.schedule_save(cx);
+            cx.notify();
+        }
     }
 
     fn apply_preset(&mut self, mut layout: LayoutNode, cx: &mut Context<Self>) {
@@ -540,12 +707,18 @@ impl TailApp {
                 // Stop sessions that are not part of the layout; start the new ones.
                 let keep: Vec<SessionId> = new_ws.sessions.iter().map(|s| s.id.clone()).collect();
                 let gone: Vec<SessionId> = self.live.keys().filter(|k| !keep.contains(k)).cloned().collect();
-                for id in gone {
-                    if let Some(l) = self.live.remove(&id) {
+                for id in &gone {
+                    if let Some(l) = self.live.remove(id) {
                         self.engine.close(&l.source);
                     }
                 }
+                // Floating copies and PiP windows of tabs that stay open stay too.
+                self.sync_extra_prefs(cx);
+                self.drop_extras(|s| gone.iter().any(|g| g == s), cx);
+                let (floats, pips) = (std::mem::take(&mut self.ws.floats), std::mem::take(&mut self.ws.pips));
                 self.ws = new_ws;
+                self.ws.floats = floats.into_iter().filter(|f| keep.contains(&f.session)).collect();
+                self.ws.pips = pips.into_iter().filter(|p| keep.contains(&p.session)).collect();
                 let sessions = self.ws.sessions.clone();
                 for s in &sessions {
                     if !self.live.contains_key(&s.id) {
@@ -584,6 +757,7 @@ impl TailApp {
             window.push_notification(Notification::error(format!("Cannot save hosts: {e}")), cx);
         }
         self.hosts = h;
+        self.refresh_pip_titles(cx);
         cx.notify();
     }
 
@@ -591,6 +765,7 @@ impl TailApp {
         if let Some(s) = self.ws.session_mut(id) {
             s.title = (!title.trim().is_empty()).then_some(title);
         }
+        self.refresh_pip_titles(cx);
         self.schedule_save(cx);
         cx.notify();
     }
@@ -616,6 +791,17 @@ impl TailApp {
             self.engine.close(&l.source);
         }
         self.start_live(&s, window, cx);
+        // Floating copies and PiP windows read the old source: rebuild them.
+        self.sync_extra_prefs(cx);
+        let floats: Vec<FloatPane> = self.ws.floats.iter().filter(|f| &f.session == id).cloned().collect();
+        let pips: Vec<PipPane> = self.ws.pips.iter().filter(|p| &p.session == id).cloned().collect();
+        self.close_extra_windows(|s| s == id, cx);
+        for f in &floats {
+            self.start_float(f, window, cx);
+        }
+        for p in &pips {
+            self.start_pip(p, cx);
+        }
         cx.notify();
     }
 
@@ -636,6 +822,205 @@ impl TailApp {
             self.settings_view = Some(cx.new(|cx| crate::settings_view::SettingsView::new(me, snippets, window, cx)));
         }
         cx.notify();
+    }
+}
+
+// ------------------------------------------------- floating copies and PiP
+
+impl TailApp {
+    /// Floating and PiP views of a tab.
+    fn extra_views(&self, id: &SessionId, _cx: &App) -> Vec<Entity<LogView>> {
+        self.floats.iter().filter(|f| &f.session == id).map(|f| f.view.clone()).chain(self.pips.iter().filter(|p| &p.session == id).map(|p| p.view.clone())).collect()
+    }
+
+    /// Copies follow state from floating/PiP views into the workspace (the
+    /// other preferences are copied when they change).
+    fn sync_extra_prefs(&mut self, cx: &App) {
+        for f in &self.floats {
+            let follow = f.view.read(cx).follow;
+            if let Some(x) = self.ws.floats.iter_mut().find(|x| x.id == f.id) {
+                x.view.follow = follow;
+            }
+        }
+        for p in &self.pips {
+            let follow = p.view.read(cx).follow;
+            if let Some(x) = self.ws.pips.iter_mut().find(|x| x.id == p.id) {
+                x.view.follow = follow;
+            }
+        }
+    }
+
+    /// Closes floating views and PiP windows of matching tabs (the saved
+    /// entries stay; see `drop_extras`).
+    fn close_extra_windows(&mut self, matches: impl Fn(&SessionId) -> bool, cx: &mut Context<Self>) {
+        self.floats.retain(|f| !matches(&f.session));
+        let (gone, keep): (Vec<PipLive>, Vec<PipLive>) = std::mem::take(&mut self.pips).into_iter().partition(|p| matches(&p.session));
+        self.pips = keep;
+        for p in gone {
+            let _ = p.window.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    /// Closes floating views and PiP windows of matching tabs for good.
+    fn drop_extras(&mut self, matches: impl Fn(&SessionId) -> bool, cx: &mut Context<Self>) {
+        self.close_extra_windows(&matches, cx);
+        self.ws.floats.retain(|f| !matches(&f.session));
+        self.ws.pips.retain(|p| !matches(&p.session));
+    }
+
+    /// Wrap and zoom of the tab's grid view, for a new copy.
+    fn copy_prefs(&self, id: &SessionId, cx: &App) -> ViewPrefs {
+        let (wrap, zoom) = match self.live.get(id) {
+            Some(l) => {
+                let v = l.view.read(cx);
+                (v.wrap_override(), v.zoom)
+            }
+            None => (None, 1.0),
+        };
+        ViewPrefs { follow: true, filter: None, wrap, zoom }
+    }
+
+    /// Opens a floating copy of a tab over the grid.
+    pub fn open_float(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.live.contains_key(id) {
+            return;
+        }
+        self.show_settings = false;
+        let n = self.ws.floats.len() as f32;
+        let rect = Rect { x: 48.0 + 28.0 * (n % 8.0), y: 36.0 + 28.0 * (n % 8.0), w: 680.0, h: 380.0 };
+        let fp = FloatPane { id: self.ws.next_extra_id(), session: id.clone(), rect, view: self.copy_prefs(id, cx) };
+        self.start_float(&fp, window, cx);
+        if let Some(f) = self.floats.last() {
+            f.view.focus_handle(cx).focus(window, cx);
+        }
+        self.ws.floats.push(fp);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    fn start_float(&mut self, fp: &FloatPane, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(l) = self.live.get(&fp.session) else { return };
+        let source = l.source.clone();
+        let view = cx.new(|cx| LogView::new(fp.session.clone(), source, fp.view.follow, fp.view.wrap, fp.view.zoom, cx));
+        if let Some(f) = &fp.view.filter {
+            view.update(cx, |v, cx| v.open_filter(Some(f), window, cx));
+        }
+        let fid = fp.id;
+        let sid = fp.session.clone();
+        let sub = cx.subscribe_in(&view, window, move |this, _, ev: &LogViewEvent, _w, cx| match ev {
+            LogViewEvent::Activated => this.raise_float(fid, cx),
+            LogViewEvent::ReachedEnd => this.refresh_unread(&sid, cx),
+            LogViewEvent::BarsChanged => cx.notify(),
+            LogViewEvent::FilterChanged(f) => {
+                if let Some(x) = this.ws.floats.iter_mut().find(|x| x.id == fid) {
+                    x.view.filter = f.clone();
+                }
+                this.schedule_save(cx);
+            }
+            LogViewEvent::PrefsChanged { wrap, zoom } => {
+                if let Some(x) = this.ws.floats.iter_mut().find(|x| x.id == fid) {
+                    x.view.wrap = *wrap;
+                    x.view.zoom = *zoom;
+                }
+                this.schedule_save(cx);
+                cx.notify();
+            }
+        });
+        self.floats.push(FloatLive { id: fid, session: fp.session.clone(), view, _sub: sub });
+        self.engine.kick();
+    }
+
+    fn close_float(&mut self, fid: u64, cx: &mut Context<Self>) {
+        self.floats.retain(|f| f.id != fid);
+        self.ws.floats.retain(|f| f.id != fid);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// Draws a floating card above the others.
+    fn raise_float(&mut self, fid: u64, cx: &mut Context<Self>) {
+        if let Some(i) = self.ws.floats.iter().position(|f| f.id == fid)
+            && i + 1 != self.ws.floats.len()
+        {
+            let f = self.ws.floats.remove(i);
+            self.ws.floats.push(f);
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Turns a floating card into a PiP window with the same view settings.
+    fn float_to_pip(&mut self, fid: u64, cx: &mut Context<Self>) {
+        self.sync_extra_prefs(cx);
+        let Some(fp) = self.ws.floats.iter().find(|f| f.id == fid).cloned() else { return };
+        self.close_float(fid, cx);
+        self.open_pip_with(&fp.session, fp.view, cx);
+    }
+
+    /// Opens a tab in a picture-in-picture window.
+    pub fn open_pip(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let prefs = self.copy_prefs(id, cx);
+        self.open_pip_with(id, prefs, cx);
+    }
+
+    fn open_pip_with(&mut self, id: &SessionId, view: ViewPrefs, cx: &mut Context<Self>) {
+        if !self.live.contains_key(id) {
+            return;
+        }
+        let s = self.settings(cx);
+        let pp = PipPane { id: self.ws.next_extra_id(), session: id.clone(), rect: None, opacity: s.pip_opacity, flash: s.pip_flash, flash_on: s.pip_flash_on, view };
+        self.start_pip(&pp, cx);
+        self.ws.pips.push(pp);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    fn start_pip(&mut self, pp: &PipPane, cx: &mut Context<Self>) {
+        let Some(l) = self.live.get(&pp.session) else { return };
+        let source = l.source.clone();
+        let app = cx.entity().downgrade();
+        let main = self.main_window;
+        // Stagger new windows so they do not hide each other.
+        let n = self.pips.len() as f32;
+        let pp2 = pp.clone();
+        let title: SharedString = self.session_title(&pp.session).into();
+        match crate::pip::open(pp2, title, source, app, main, n, cx) {
+            Ok((window, pip)) => {
+                let view = pip.read(cx).view.clone();
+                self.pips.push(PipLive { id: pp.id, session: pp.session.clone(), window, pip, view });
+                self.engine.kick();
+            }
+            Err(e) => eprintln!("cannot open PiP window: {e}"),
+        }
+    }
+
+    /// Tab titles changed (rename, host name): tell the PiP windows.
+    fn refresh_pip_titles(&self, cx: &mut Context<Self>) {
+        for p in &self.pips {
+            let t: SharedString = self.session_title(&p.session).into();
+            p.pip.update(cx, |v, cx| {
+                if v.title != t {
+                    v.title = t;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// A PiP window closed itself.
+    pub fn forget_pip(&mut self, pid: u64, cx: &mut Context<Self>) {
+        self.pips.retain(|p| p.id != pid);
+        self.ws.pips.retain(|p| p.id != pid);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// Changes a PiP window's saved state.
+    pub fn update_pip(&mut self, pid: u64, f: impl FnOnce(&mut PipPane), cx: &mut Context<Self>) {
+        if let Some(p) = self.ws.pips.iter_mut().find(|p| p.id == pid) {
+            f(p);
+            self.schedule_save(cx);
+        }
     }
 }
 
@@ -768,7 +1153,10 @@ impl TailApp {
                     .item(mk("Rename…", |this, id, w, cx| crate::dialogs::rename_tab(this, id.clone(), w, cx)))
                     .item(mk("Encoding…", |this, id, w, cx| crate::dialogs::choose_encoding(this, id.clone(), w, cx)))
                     .item(mk("Restart / reconnect", |this, id, w, cx| this.restart_session(id, w, cx)))
-                    .item(mk("Info…", |this, id, w, cx| crate::info::open(this, id.clone(), w, cx)));
+                    .item(mk("Info…", |this, id, w, cx| crate::info::open(this, id.clone(), w, cx)))
+                    .separator()
+                    .item(mk("Floating copy", |this, id, w, cx| this.open_float(id, w, cx)))
+                    .item(mk("Picture in picture", |this, id, _, cx| this.open_pip(id, cx)));
                 if path_for_menu.is_some() {
                     m = m
                         .item(mk("Copy path", |this, id, _, cx| {
@@ -964,6 +1352,16 @@ impl TailApp {
                             .gap_0p5()
                             .pr_2()
                             .child(self.layout_menu(cx))
+                            .child({
+                                let on_top = self.settings(cx).always_on_top;
+                                Button::new("on-top")
+                                    .small()
+                                    .when(on_top, |b| b.primary())
+                                    .when(!on_top, |b| b.ghost())
+                                    .icon(Icon::empty().path(if on_top { "icons/pin.svg" } else { "icons/pin-off.svg" }))
+                                    .tooltip(if on_top { "Always on top: on (Ctrl+Shift+A)" } else { "Keep this window on top of other apps (Ctrl+Shift+A)" })
+                                    .on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(ToggleAlwaysOnTop), cx)))
+                            })
                             .child(Button::new("tabpos").ghost().small().icon(if top_tabs { IconName::PanelLeft } else { IconName::PanelBottom }).tooltip(if top_tabs { "Show tabs on the left (Ctrl+Shift+B)" } else { "Show tabs on top (Ctrl+Shift+B)" }).on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(ToggleTabPosition), cx))))
                             .child(Button::new("theme").ghost().small().icon(if dark { IconName::Sun } else { IconName::Moon }).tooltip("Toggle light/dark").on_click(cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(ToggleTheme), cx))))
                             .child(Button::new("settings").ghost().small().icon(IconName::Settings).tooltip("Settings (Ctrl+,)").on_click(cx.listener(|this, _, w, cx| this.toggle_settings(w, cx)))),
@@ -1018,6 +1416,8 @@ impl TailApp {
                 for (i, (c, f)) in children.iter().zip(sizes.iter()).enumerate() {
                     if i > 0 {
                         let drag = DividerDrag { path: path.clone(), ix: i - 1 };
+                        let (p1, p2) = (path.clone(), path.clone());
+                        let ix = i - 1;
                         items.push(
                             div()
                                 .id(SharedString::from(format!("div-{path:?}-{i}")))
@@ -1026,6 +1426,14 @@ impl TailApp {
                                 .when(!row, |d| d.h(px(5.)).w_full().cursor_row_resize())
                                 .bg(theme.border)
                                 .hover(|d| d.bg(theme.primary))
+                                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Drag to resize · Middle-click or Ctrl+click to merge these two panes").build(window, cx))
+                                // Merge the panes on both sides: middle-click, or Ctrl+click.
+                                .on_mouse_up(MouseButton::Middle, cx.listener(move |this, _, w, cx| this.merge_at(&p1, ix, w, cx)))
+                                .on_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
+                                    if ev.standard_click() && ev.modifiers().control {
+                                        this.merge_at(&p2, ix, w, cx);
+                                    }
+                                }))
                                 .on_drag(drag, |_, _, _, cx| cx.new(|_| DragGhost("".into())))
                                 .into_any_element(),
                         );
@@ -1077,6 +1485,133 @@ impl TailApp {
         }
     }
 
+    /// A floating copy of a tab: header (drag to move), log, resize corner.
+    fn render_float(&self, f: &FloatPane, viewport: Size<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let live = self.floats.iter().find(|x| x.id == f.id)?;
+        let s = self.ws.session(&f.session)?;
+        let theme = cx.theme().clone();
+        let fid = f.id;
+        let title: SharedString = self.title_of(s).into();
+        let status = self.live.get(&f.session).map(|l| l.source.snapshot().status).filter(|st| *st != Status::Live);
+        // Keep the card reachable if the window got smaller since it was placed.
+        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+        let x = f.rect.x.min((vw - 120.0).max(0.0)).max(0.0);
+        let y = f.rect.y.min((vh - 120.0).max(0.0)).max(0.0);
+        let rect = Rect { x, y, ..f.rect };
+        let grab = move |this: &mut TailApp, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<TailApp>| {
+            this.float_grab = Some(FloatGrab { id: fid, mouse: ev.position, rect });
+            this.raise_float(fid, cx);
+        };
+        let n = 1_000_000 + fid as usize;
+        let header = h_flex()
+            .id(("float-header", fid as usize))
+            .flex_none()
+            .h(px(28.))
+            .px_2()
+            .gap_1()
+            .items_center()
+            .bg(theme.tab_active)
+            .border_b_1()
+            .border_color(theme.border)
+            .text_xs()
+            .cursor_move()
+            .child(Icon::empty().path("icons/app-window.svg").xsmall().text_color(theme.primary))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+            .when_some(status, |d, st| d.child(div().text_color(if st.is_problem() { theme.danger } else { theme.muted_foreground }).truncate().max_w(px(200.)).child(st.label())))
+            .children(self.view_buttons(n, &live.view, &f.session, cx))
+            .child(Button::new(("float-pip", fid as usize)).xsmall().ghost().icon(Icon::empty().path("icons/picture-in-picture-2.svg")).tooltip("Pop out to a picture-in-picture window").on_click(cx.listener(move |this, _, _, cx| this.float_to_pip(fid, cx))))
+            .child(Button::new(("float-close", fid as usize)).xsmall().ghost().icon(IconName::Close).tooltip("Close this floating copy (the tab stays open)").on_click(cx.listener(move |this, _, _, cx| this.close_float(fid, cx))))
+            .on_mouse_down(MouseButton::Left, cx.listener(grab))
+            .on_drag(FloatDrag { id: fid, resize: false }, |_, _, _, cx| cx.new(|_| EmptyGhost));
+        let corner = div()
+            .id(("float-resize", fid as usize))
+            .absolute()
+            .right_0()
+            .bottom_0()
+            .size(px(14.))
+            .cursor_nwse_resize()
+            .child(div().absolute().right(px(3.)).bottom(px(3.)).size(px(6.)).border_r_2().border_b_2().border_color(theme.muted_foreground))
+            .on_mouse_down(MouseButton::Left, cx.listener(grab))
+            .on_drag(FloatDrag { id: fid, resize: true }, |_, _, _, cx| cx.new(|_| EmptyGhost));
+        Some(
+            v_flex()
+                .id(("float", fid as usize))
+                .occlude()
+                .absolute()
+                .left(px(rect.x))
+                .top(px(rect.y))
+                .w(px(rect.w))
+                .h(px(rect.h))
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.primary.opacity(0.6))
+                .rounded(px(6.))
+                .shadow_lg()
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.raise_float(fid, cx)))
+                .child(header)
+                .child(div().flex_1().min_h_0().child(live.view.clone().cached(StyleRefinement::default().size_full())))
+                .child(corner)
+                .into_any_element(),
+        )
+    }
+
+    /// Moves or resizes the dragged floating card, kept inside the grid area.
+    fn drag_float(&mut self, ev: &DragMoveEvent<FloatDrag>, cx: &mut Context<Self>) {
+        let d = ev.drag(cx).clone();
+        let Some(g) = self.float_grab.filter(|g| g.id == d.id) else { return };
+        let dx = f32::from(ev.event.position.x - g.mouse.x);
+        let dy = f32::from(ev.event.position.y - g.mouse.y);
+        let (cw, ch) = (f32::from(ev.bounds.size.width), f32::from(ev.bounds.size.height));
+        let Some(f) = self.ws.floats.iter_mut().find(|f| f.id == d.id) else { return };
+        let mut r = g.rect;
+        if d.resize {
+            r.w = (g.rect.w + dx).min(cw - r.x).max(FLOAT_MIN_W);
+            r.h = (g.rect.h + dy).min(ch - r.y).max(FLOAT_MIN_H);
+        } else {
+            r.x = (g.rect.x + dx).min(cw - 120.0).max(0.0);
+            r.y = (g.rect.y + dy).min(ch - 28.0).max(0.0);
+        }
+        if r != f.rect {
+            f.rect = r;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Follow, Find, Filter, Wrap, zoom and Info buttons for a log view
+    /// (pane headers and floating cards). `n` keeps element ids apart.
+    fn view_buttons(&self, n: usize, v: &Entity<LogView>, id: &SessionId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let lv = v.read(cx);
+        let (follow, wrap_on, zoom, find_on, filter_on) = (lv.follow, lv.wrap(cx), lv.zoom, lv.find_open(), lv.filter_open());
+        let labels = cx.global::<UiConfig>().settings.pane_button_labels;
+        let lb = move |b: Button, text: &'static str| if labels { b.label(text) } else { b };
+        let toggle = |b: Button, on: bool| if on { b.primary() } else { b.ghost() };
+        let (v1, v2, v3, v4, v5, v6, v7) = (v.clone(), v.clone(), v.clone(), v.clone(), v.clone(), v.clone(), v.clone());
+        let id = id.clone();
+        vec![
+            lb(toggle(Button::new(("follow", n)).xsmall(), follow).icon(IconName::ArrowDown), "Follow")
+                .tooltip(if follow { "Following new lines (click to pause)" } else { "Paused — click to follow (End)" })
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    v1.update(cx, |v, cx| {
+                        let f = !v.follow;
+                        v.set_follow(f, cx)
+                    });
+                }))
+                .into_any_element(),
+            lb(toggle(Button::new(("find", n)).xsmall(), find_on).icon(IconName::Search), "Find").tooltip("Find (Ctrl+F, F3 next, Esc closes)").on_click(cx.listener(move |_, _, w, cx| v2.update(cx, |v, cx| v.toggle_find_bar(w, cx)))).into_any_element(),
+            lb(toggle(Button::new(("filter", n)).xsmall(), filter_on).icon(IconName::Eye), "Filter")
+                .tooltip("Show or hide lines matching text or a regex (Ctrl+Shift+F, Esc closes)")
+                .on_click(cx.listener(move |_, _, w, cx| v3.update(cx, |v, cx| v.toggle_filter_bar(w, cx))))
+                .into_any_element(),
+            lb(toggle(Button::new(("wrap", n)).xsmall(), wrap_on).icon(Icon::empty().path("icons/wrap-text.svg")), "Wrap").tooltip("Wrap long lines in this view (Alt+Z)").on_click(cx.listener(move |_, _, _, cx| v4.update(cx, |v, cx| v.toggle_wrap(cx)))).into_any_element(),
+            Button::new(("zoom-out", n)).xsmall().ghost().icon(IconName::Minus).tooltip("Smaller text in this view (Ctrl+-)").on_click(cx.listener(move |_, _, _, cx| v5.update(cx, |v, cx| v.set_zoom(v.zoom - 0.1, cx)))).into_any_element(),
+            Button::new(("zoom-reset", n)).xsmall().ghost().label(format!("{:.0}%", zoom * 100.0)).tooltip("Reset text size (Ctrl+0)").on_click(cx.listener(move |_, _, _, cx| v6.update(cx, |v, cx| v.set_zoom(1.0, cx)))).into_any_element(),
+            Button::new(("zoom-in", n)).xsmall().ghost().icon(IconName::Plus).tooltip("Larger text in this view (Ctrl+=, Ctrl+wheel)").on_click(cx.listener(move |_, _, _, cx| v7.update(cx, |v, cx| v.set_zoom(v.zoom + 0.1, cx)))).into_any_element(),
+            lb(Button::new(("info", n)).xsmall().ghost().icon(IconName::Info), "Info").tooltip("Session info: host, command, file… (Ctrl+I)").on_click(cx.listener(move |this, _, w, cx| crate::info::open(this, id.clone(), w, cx))).into_any_element(),
+        ]
+    }
+
     fn render_pane(&self, pane: PaneId, session: Option<&SessionId>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let focused = pane == self.focused_pane;
@@ -1089,11 +1624,6 @@ impl TailApp {
             let title: SharedString = s.map(|s| self.title_of(s)).unwrap_or_else(|| "Empty pane".into()).into();
             let snap = live.map(|l| l.source.snapshot());
             let status = snap.as_ref().map(|s| s.status.clone());
-            let follow = live.map(|l| l.view.read(cx).follow).unwrap_or(false);
-            let wrap_on = live.map(|l| l.view.read(cx).wrap(cx)).unwrap_or(false);
-            let zoom = live.map(|l| l.view.read(cx).zoom).unwrap_or(1.0);
-            let find_on = live.map(|l| l.view.read(cx).find_open()).unwrap_or(false);
-            let filter_on = live.map(|l| l.view.read(cx).filter_open()).unwrap_or(false);
             let labels = cx.global::<UiConfig>().settings.pane_button_labels;
             // Icon button that optionally shows its label too.
             let lb = move |b: Button, text: &'static str| if labels { b.label(text) } else { b };
@@ -1113,49 +1643,11 @@ impl TailApp {
                 .when_some(s, |d, s| d.child(Icon::new(Self::kind_icon(&s.spec)).xsmall().text_color(theme.muted_foreground)))
                 .child(div().flex_1().min_w_0().truncate().text_color(if focused { theme.foreground } else { theme.muted_foreground }).font_weight(if focused { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(title))
                 .when_some(status.filter(|st| *st != Status::Live), |d, st| d.child(div().text_color(if st.is_problem() { theme.danger } else { theme.muted_foreground }).truncate().max_w(px(260.)).child(st.label())))
-                .when_some(view.clone(), |d, v| {
-                    let v1 = v.clone();
-                    let v2 = v.clone();
-                    let v3 = v.clone();
-                    d.child(lb(Button::new(("follow", pane as usize)).xsmall().when(follow, |b| b.primary()).when(!follow, |b| b.ghost()).icon(IconName::ArrowDown), "Follow").tooltip(if follow { "Following new lines (click to pause)" } else { "Paused — click to follow (End)" }).on_click(cx.listener(move |_, _, _, cx| {
-                        v1.update(cx, |v, cx| {
-                            let f = !v.follow;
-                            v.set_follow(f, cx)
-                        });
-                    })))
-                    .child(lb(Button::new(("find", pane as usize)).xsmall().when(find_on, |b| b.primary()).when(!find_on, |b| b.ghost()).icon(IconName::Search), "Find").tooltip("Find (Ctrl+F, F3 next, Esc closes)").on_click(cx.listener(move |_, _, w, cx| {
-                        v2.update(cx, |v, cx| v.toggle_find_bar(w, cx));
-                    })))
-                    .child(lb(Button::new(("filter", pane as usize)).xsmall().when(filter_on, |b| b.primary()).when(!filter_on, |b| b.ghost()).icon(IconName::Eye), "Filter").tooltip("Show or hide lines matching text or a regex (Ctrl+Shift+F, Esc closes)").on_click(cx.listener(move |_, _, w, cx| {
-                        v3.update(cx, |v, cx| v.toggle_filter_bar(w, cx));
-                    })))
-                    .child({
-                        let v4 = v.clone();
-                        lb(Button::new(("wrap", pane as usize)).xsmall().when(wrap_on, |b| b.primary()).when(!wrap_on, |b| b.ghost()).icon(Icon::empty().path("icons/wrap-text.svg")), "Wrap").tooltip("Wrap long lines in this pane (Alt+Z)").on_click(cx.listener(move |_, _, _, cx| {
-                            v4.update(cx, |v, cx| v.toggle_wrap(cx));
-                        }))
-                    })
-                    .child({
-                        let v5 = v.clone();
-                        Button::new(("zoom-out", pane as usize)).xsmall().ghost().icon(IconName::Minus).tooltip("Smaller text in this pane (Ctrl+-)").on_click(cx.listener(move |_, _, _, cx| {
-                            v5.update(cx, |v, cx| v.set_zoom(v.zoom - 0.1, cx));
-                        }))
-                    })
-                    .child({
-                        let v6 = v.clone();
-                        Button::new(("zoom-reset", pane as usize)).xsmall().ghost().label(format!("{:.0}%", zoom * 100.0)).tooltip("Reset text size (Ctrl+0)").on_click(cx.listener(move |_, _, _, cx| {
-                            v6.update(cx, |v, cx| v.set_zoom(1.0, cx));
-                        }))
-                    })
-                    .child({
-                        let v7 = v.clone();
-                        Button::new(("zoom-in", pane as usize)).xsmall().ghost().icon(IconName::Plus).tooltip("Larger text in this pane (Ctrl+=, Ctrl+wheel)").on_click(cx.listener(move |_, _, _, cx| {
-                            v7.update(cx, |v, cx| v.set_zoom(v.zoom + 0.1, cx));
-                        }))
-                    })
-                })
+                .when_some(view.clone().zip(session.cloned()), |d, (v, id)| d.children(self.view_buttons(pane as usize, &v, &id, cx)))
                 .when_some(session.cloned(), |d, id| {
-                    d.child(lb(Button::new(("info", pane as usize)).xsmall().ghost().icon(IconName::Info), "Info").tooltip("Session info: host, command, file… (Ctrl+I)").on_click(cx.listener(move |this, _, w, cx| crate::info::open(this, id.clone(), w, cx))))
+                    let id2 = id.clone();
+                    d.child(lb(Button::new(("float", pane as usize)).xsmall().ghost().icon(Icon::empty().path("icons/app-window.svg")), "Float").tooltip("Floating copy over the grid (to keep an eye on it)").on_click(cx.listener(move |this, _, w, cx| this.open_float(&id, w, cx))))
+                        .child(lb(Button::new(("pip", pane as usize)).xsmall().ghost().icon(Icon::empty().path("icons/picture-in-picture-2.svg")), "PiP").tooltip("Picture in picture: a small window on top of other apps").on_click(cx.listener(move |this, _, _, cx| this.open_pip(&id2, cx))))
                 })
                 .when(session.is_some(), |d| d.child(self.pane_open_menu(pane, true, cx)))
                 .child(lb(Button::new(("split-r", pane as usize)).xsmall().ghost().icon(IconName::PanelRight), "Split right").tooltip("Split right").on_click(cx.listener(move |this, _, _, cx| {
@@ -1452,7 +1944,20 @@ impl Render for TailApp {
         let content: AnyElement = if self.show_settings && let Some(sv) = &self.settings_view {
             div().flex_1().min_w_0().h_full().child(sv.clone()).into_any_element()
         } else {
-            div().relative().flex_1().min_w_0().h_full().p_1().child(grid).children(edges).into_any_element()
+            let viewport = window.viewport_size();
+            let floats: Vec<AnyElement> = self.ws.floats.clone().iter().filter_map(|f| self.render_float(f, viewport, cx)).collect();
+            div()
+                .id("grid-area")
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .p_1()
+                .child(grid)
+                .children(edges)
+                .children(floats)
+                .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<FloatDrag>, _, cx| this.drag_float(ev, cx)))
+                .into_any_element()
         };
 
         v_flex()
@@ -1488,6 +1993,17 @@ impl Render for TailApp {
                 cx.update_global::<UiConfig, _>(|c, _| c.settings.theme = if dark { "light".into() } else { "dark".into() });
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, w, cx| this.toggle_settings(w, cx)))
+            .on_action(cx.listener(|_, _: &ToggleAlwaysOnTop, _, cx| cx.update_global::<UiConfig, _>(|c, _| c.settings.always_on_top = !c.settings.always_on_top)))
+            .on_action(cx.listener(|this, _: &FloatTab, w, cx| {
+                if let Some(id) = this.active_session() {
+                    this.open_float(&id, w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PipTab, _, cx| {
+                if let Some(id) = this.active_session() {
+                    this.open_pip(&id, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &SplitRight, _, cx| this.split_focused(DropZone::Right, cx)))
             .on_action(cx.listener(|this, _: &SplitDown, _, cx| this.split_focused(DropZone::Bottom, cx)))
             .on_action(cx.listener(|this, _: &ClosePane, _, cx| {

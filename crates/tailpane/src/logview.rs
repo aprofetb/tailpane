@@ -107,6 +107,8 @@ pub struct LogView {
     /// Filter matches removed by stream drops, as last applied to `top`.
     last_removed: u64,
     selecting: bool,
+    /// The filter stays in effect but its bar is not drawn (compact PiP).
+    filter_bar_hidden: bool,
     find: Option<FindBar>,
     filter: Option<FilterBar>,
     /// "Clear" hides lines before this source line.
@@ -151,6 +153,7 @@ impl LogView {
             reported_bars: (false, false),
             last_removed: 0,
             selecting: false,
+            filter_bar_hidden: false,
             find: None,
             filter: None,
             clear_from: None,
@@ -327,6 +330,7 @@ impl LogView {
     /// Ctrl+Shift+F: opens the filter, or moves to it if already open
     /// (Esc closes it).
     fn on_toggle_filter(&mut self, _: &ToggleFilter, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_bar_hidden = false;
         match &self.filter {
             Some(f) => f.include.update(cx, |s, cx| s.focus(window, cx)),
             None => self.open_filter(None, window, cx),
@@ -335,7 +339,11 @@ impl LogView {
 
     /// The header's eye button: opens or closes the filter.
     pub fn toggle_filter_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.filter.is_some() {
+        if self.filter.is_some() && self.filter_bar_hidden {
+            // A hidden (compact) filter: show its bar again.
+            self.filter_bar_hidden = false;
+            cx.notify();
+        } else if self.filter.is_some() {
             self.close_filter(window, cx);
         } else {
             self.open_filter(None, window, cx);
@@ -396,6 +404,7 @@ impl LogView {
         // Keep the selected/current line in view when the filter goes away.
         let anchor = self.sel.map(|s| s.line_range().1).or_else(|| self.lines_for_rows(self.top, 1).first().copied());
         self.filter = None;
+        self.filter_bar_hidden = false;
         if let Some(l) = anchor
             && !self.follow
         {
@@ -453,7 +462,7 @@ impl LogView {
             self.close_find(window, cx);
         } else if self.sel.is_some() {
             self.sel = None;
-        } else if self.filter.is_some() {
+        } else if self.filter.is_some() && !self.filter_bar_hidden {
             self.close_filter(window, cx);
         }
         self.focus.focus(window, cx);
@@ -576,6 +585,38 @@ impl LogView {
 
     pub fn wrap(&self, cx: &App) -> bool {
         self.wrap_override.unwrap_or(cx.global::<UiConfig>().settings.wrap_lines)
+    }
+
+    /// This view's own wrap choice (`None` = the setting).
+    pub fn wrap_override(&self) -> Option<bool> {
+        self.wrap_override
+    }
+
+    /// The filter's include text, if a filter bar is open.
+    pub fn filter_text(&self, cx: &App) -> Option<String> {
+        let t = self.filter.as_ref()?.include.read(cx).value().to_string();
+        (!t.trim().is_empty()).then_some(t)
+    }
+
+    /// Rows this view can show: matching lines when filtered, else all lines
+    /// ever read (including dropped ones), so it only grows with new output.
+    pub fn shown_count(&self, snap: &Snapshot) -> u64 {
+        match self.filter.as_ref().and_then(|f| f.filter.as_ref()) {
+            Some(f) => f.len() as u64 + f.removed_by_drop(),
+            None => snap.dropped_lines + snap.line_count,
+        }
+    }
+
+    /// Hides the filter bar while keeping the filter in effect (compact PiP).
+    pub fn set_filter_bar_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.filter_bar_hidden != hidden {
+            self.filter_bar_hidden = hidden;
+            cx.notify();
+        }
+    }
+
+    pub fn filter_bar_hidden(&self) -> bool {
+        self.filter_bar_hidden
     }
 
     pub fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
@@ -1127,7 +1168,7 @@ impl Render for LogView {
             }))
             .when_some(indexing_banner, |d, t| d.child(div().px_2().py_0p5().text_xs().text_color(muted).bg(theme.muted).child(t)))
             .when_some(self.find.as_ref(), |d, f| d.child(self.render_find_bar(f, cx)))
-            .when_some(self.filter.as_ref(), |d, f| d.child(self.render_filter_bar(f, &snap, cx)))
+            .when_some(self.filter.as_ref().filter(|_| !self.filter_bar_hidden), |d, f| d.child(self.render_filter_bar(f, &snap, cx)))
             .child(lines_area)
     }
 }

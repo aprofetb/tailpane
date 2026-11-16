@@ -7,7 +7,14 @@ A fast log tail viewer for Windows 11.
   when the log is visible in a pane and scrolled to the end.
 - A grid of panes shows several logs at once. Build it by dragging tabs (or pane headers) onto a pane:
   the outer quarter of each side splits, the middle replaces or swaps; the grid edges add full-width or
-  full-height panes. A preview shows where it will land. Dividers are draggable.
+  full-height panes. A preview shows where it will land. Dividers are draggable; middle-click (or
+  Ctrl+click) a divider to merge the two panes beside it (an empty pane just gives up its space; if
+  both show a log you choose which one stays).
+- Floating copy of a tab (pane header button, tab menu, Ctrl+Shift+N): a card over the grid with its
+  own find, filter, wrap and zoom. Drag its header to move it, its corner to resize; several at once.
+- Picture in picture (pane header button, tab menu, Ctrl+Shift+P): a small window that stays on top
+  of every app, to keep an eye on one log while you work elsewhere. Details below.
+- Keep the main window on top of other apps: title bar pin (Ctrl+Shift+A).
 - Save the grid under a name (Layout menu). A saved layout holds the arrangement and its tabs, and can
   be set to open at startup.
 - Remote logs over SSH: host profiles (password or key file, secrets in Windows Credential Manager),
@@ -61,6 +68,8 @@ are shared. Data from before profiles existed is the `Default` profile.
 | End, Home, PgUp/PgDn, Up/Down | Follow end, top, page, line |
 | Ctrl+G | Go to line |
 | Ctrl+I | Session info for the focused pane (also the (i) button in each pane header) |
+| Ctrl+Shift+N / Ctrl+Shift+P | Floating copy / picture in picture of the focused pane's tab |
+| Ctrl+Shift+A | Keep the window on top of other apps (title bar pin) |
 | Ctrl+C, Ctrl+A | Copy selection, select all |
 | Alt+Z | Wrap long lines in this pane |
 | Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+wheel | Zoom this pane in / out / reset |
@@ -73,6 +82,27 @@ copy the displayed text (tabs as spaces); whole-line selections copy the origina
 panes selection is by whole lines. Right-click for a menu. Middle-click a tab
 to close it, right-click a tab for rename, encoding, reconnect, copy path, reveal in Explorer, etc.
 Scrolling up pauses following; scrolling back to the end resumes it.
+
+## Floating copies and picture in picture
+
+Both are extra views of a tab: the log is read once, however many views show it. The tab's grid pane
+is not affected, and a log shown in a floating copy or PiP window counts as seen while that view
+follows the end.
+
+**Floating copy**: a card drawn over the grid, with the same buttons as a pane (follow, find, filter,
+wrap, zoom, info). Drag its header to move it and its bottom-right corner to resize it; click it to
+bring it to the front. The PiP button on the card turns it into a PiP window with the same filter.
+
+**Picture in picture**: a borderless window that stays above all apps and has no taskbar button. Drag
+its header to move it, drag an edge to resize it. Header buttons: follow, filter (click again to fold
+the filter bar into a small chip while the filter keeps working), ⚙ options, show in Tailpane, close.
+Options per window:
+- Opacity (20–100%).
+- Flash: the border lights up briefly when new lines arrive, either for any new line or only for
+  lines the PiP shows (its filter matches). Defaults for new windows: Settings › Behaviour.
+
+Floating copies and PiP windows come back with their position, size and filter when Tailpane starts.
+Closing the main window closes them too; closing the tab closes its copies.
 
 ## Remote logs (SSH)
 
