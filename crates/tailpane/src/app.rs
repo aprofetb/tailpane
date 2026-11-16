@@ -1539,7 +1539,7 @@ impl TailApp {
                                         this.merge_at(&p2, ix, along, w, cx);
                                     }
                                 }))
-                                .on_drag(drag, |_, _, _, cx| cx.new(|_| DragGhost("".into())))
+                                .on_drag(drag, |_, _, _, cx| cx.new(|_| EmptyGhost))
                                 .into_any_element(),
                         );
                     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4 (2026-11-16)
+
+- Fix: an empty bubble followed the mouse while dragging a grid divider.
+
 ## 0.4.3 (2026-11-16)
 
 - Dragged grid dividers snap to any parallel divider within 8 px, so panes in different rows (or
