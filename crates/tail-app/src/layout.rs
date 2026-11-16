@@ -350,6 +350,81 @@ impl LayoutNode {
         true
     }
 
+    /// The cell index at fraction `frac` (0..1) along a split's children.
+    pub fn child_at_fraction(sizes: &[f32], frac: f32) -> usize {
+        let mut acc = 0.0;
+        for (i, s) in sizes.iter().enumerate() {
+            acc += s;
+            if frac < acc {
+                return i;
+            }
+        }
+        sizes.len().saturating_sub(1)
+    }
+
+    /// Merges two cells that face each other across divider `ix` of the
+    /// split at `path` when both sides are splits the other way with the same
+    /// number of cells (two rows of columns, or two columns of rows): cell `k`
+    /// of each side becomes one long pane (`keep_first` = keep the first
+    /// side's pane), and the cells before and after it stay stacked as before.
+    /// Example: rows [a|x] over [b|y], merging column 1 gives [a/b] | x.
+    pub fn merge_across(&mut self, path: &[usize], ix: usize, k: usize, keep_first: bool) -> bool {
+        let mut n = &mut *self;
+        for &i in path {
+            match n {
+                LayoutNode::Split { children, .. } if i < children.len() => n = &mut children[i],
+                _ => return false,
+            }
+        }
+        let LayoutNode::Split { axis: outer, children, sizes } = n else { return false };
+        let outer = *outer;
+        if ix + 1 >= children.len() || sizes.len() != children.len() {
+            return false;
+        }
+        let (LayoutNode::Split { axis: ta, children: tc, sizes: ts }, LayoutNode::Split { axis: ba, children: bc, sizes: bs }) = (children[ix].clone(), children[ix + 1].clone()) else { return false };
+        if ta != ba || ta == outer || tc.len() != bc.len() || k >= tc.len() || ts.len() != tc.len() || bs.len() != bc.len() {
+            return false;
+        }
+        if !matches!(tc[k], LayoutNode::Pane { .. }) || !matches!(bc[k], LayoutNode::Pane { .. }) {
+            return false;
+        }
+        let inner = ta;
+        let (first_size, second_size) = (sizes[ix], sizes[ix + 1]);
+        let pair = first_size + second_size;
+        // Cells `from..to` of both sides, still stacked the outer way.
+        let group = |from: usize, to: usize| -> Option<(LayoutNode, f32)> {
+            if from >= to {
+                return None;
+            }
+            let side = |c: &[LayoutNode], s: &[f32]| {
+                let mut sz = s[from..to].to_vec();
+                normalize_sizes(&mut sz);
+                LayoutNode::Split { axis: inner, children: c[from..to].to_vec(), sizes: sz }
+            };
+            let width = (ts[from..to].iter().sum::<f32>() + bs[from..to].iter().sum::<f32>()) / 2.0;
+            let mut sz = vec![first_size, second_size];
+            normalize_sizes(&mut sz);
+            Some((LayoutNode::Split { axis: outer, children: vec![side(&tc, &ts), side(&bc, &bs)], sizes: sz }, width))
+        };
+        let mut new_children = Vec::new();
+        let mut new_sizes = Vec::new();
+        if let Some((g, w)) = group(0, k) {
+            new_children.push(g);
+            new_sizes.push(w);
+        }
+        new_children.push(if keep_first { tc[k].clone() } else { bc[k].clone() });
+        new_sizes.push((ts[k] + bs[k]) / 2.0);
+        if let Some((g, w)) = group(k + 1, tc.len()) {
+            new_children.push(g);
+            new_sizes.push(w);
+        }
+        normalize_sizes(&mut new_sizes);
+        children.splice(ix..ix + 2, [LayoutNode::Split { axis: inner, children: new_children, sizes: new_sizes }]);
+        sizes.splice(ix..ix + 2, [pair]);
+        self.collapse();
+        true
+    }
+
     /// Repairs a tree loaded from disk: sizes, unique ids, collapsed splits,
     /// and drops sessions that are not in `known`.
     pub fn repair(&mut self, known: &[Session]) {
@@ -521,6 +596,39 @@ mod tests {
 
     fn s(x: &str) -> SessionId {
         x.to_string()
+    }
+
+    #[test]
+    fn merge_across_turns_two_cells_into_one_long_pane() {
+        // [a | x] over [b | y]  ->  merge the right column  ->  [a / b] | x
+        let mut l = LayoutNode::pane(1, Some(s("a")));
+        l.split_pane(1, DropZone::Bottom, 2, Some(s("b")));
+        l.split_pane(1, DropZone::Right, 3, None);
+        l.split_pane(2, DropZone::Right, 4, None);
+        assert_eq!(l.pane_count(), 4);
+        assert!(l.merge_across(&[], 0, 1, true));
+        let LayoutNode::Split { axis: Axis::Row, children, sizes } = &l else { panic!("{l:?}") };
+        assert_eq!(children.len(), 2);
+        assert!(matches!(&children[0], LayoutNode::Split { axis: Axis::Column, children, .. } if children.len() == 2));
+        assert_eq!(children[1], LayoutNode::pane(3, None));
+        assert!((sizes.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert_eq!(l.panes().iter().map(|p| p.1.cloned()).collect::<Vec<_>>(), vec![Some(s("a")), Some(s("b")), None]);
+
+        // Middle column of three: [a|x|c] over [b|y|d] -> [a/b] | y | [c/d]
+        let mut l = LayoutNode::pane(1, Some(s("a")));
+        l.split_pane(1, DropZone::Bottom, 2, Some(s("b")));
+        l.split_pane(1, DropZone::Right, 3, Some(s("x")));
+        l.split_pane(3, DropZone::Right, 5, Some(s("c")));
+        l.split_pane(2, DropZone::Right, 4, Some(s("y")));
+        l.split_pane(4, DropZone::Right, 6, Some(s("d")));
+        assert!(l.merge_across(&[], 0, 1, false));
+        assert_eq!(l.panes().iter().map(|p| p.1.cloned()).collect::<Vec<_>>(), vec![Some(s("a")), Some(s("b")), Some(s("y")), Some(s("c")), Some(s("d"))]);
+
+        // Different shapes on both sides: refused.
+        let mut l = LayoutNode::pane(1, None);
+        l.split_pane(1, DropZone::Bottom, 2, None);
+        l.split_pane(1, DropZone::Right, 3, None);
+        assert!(!l.merge_across(&[], 0, 1, true));
     }
 
     #[test]

@@ -9,7 +9,9 @@ A fast log tail viewer for Windows 11.
   the outer quarter of each side splits, the middle replaces or swaps; the grid edges add full-width or
   full-height panes. A preview shows where it will land. Dividers are draggable; middle-click (or
   Ctrl+click) a divider to merge the two panes beside it (an empty pane just gives up its space; if
-  both show a log you choose which one stays).
+  both show a log you choose which one stays). On a divider between two rows of panes (or two
+  columns), click where it runs between the two panes to merge: they become one tall (or wide) pane
+  and the rest stays stacked, e.g. [a | x] over [b | y] becomes [a / b] | x.
 - Floating copy of a tab (pane header button, tab menu, Ctrl+Shift+N): opens expanded over the grid,
   with its own find, filter, wrap and zoom; shrink it to a card you can move and resize. Several at once.
 - Picture in picture (pane header button, tab menu, Ctrl+Shift+P): a small window that stays on top

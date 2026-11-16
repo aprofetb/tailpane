@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2 (2026-11-16)
+
+- Merge panes from different splits: on a divider between two rows of panes (or two columns),
+  middle-click or Ctrl+click where it runs between the two panes to merge them into one tall (or
+  wide) pane; the other panes stay stacked. Example: [a | x] over [b | y] becomes [a / b] | x.
+- Fix: after splitting a pane with its header button, the new pane is the focused one (clicking a
+  tab now fills it instead of replacing the original pane's log).
+- Fix: closing a pane with its header button no longer leaves the focus on the removed pane.
+
 ## 0.4.1 (2026-11-16)
 
 - Floating copies open expanded over the grid; the new expand/shrink button (or a double-click on

@@ -79,6 +79,14 @@ struct PipLive {
     view: Entity<LogView>,
 }
 
+/// What a divider merge does: two cells of one split, or two cells facing
+/// each other across the divider from two splits the other way (cell `k`).
+#[derive(Clone, Copy)]
+enum MergeOp {
+    Cells,
+    Across(usize),
+}
+
 const FLOAT_MIN_W: f32 = 260.0;
 const FLOAT_MIN_H: f32 = 120.0;
 
@@ -142,6 +150,9 @@ pub struct TailApp {
     main_window: AnyWindowHandle,
     /// Always-on-top state last applied to the main window.
     applied_on_top: bool,
+    /// Screen bounds of each split divider (last frame), so a click on a
+    /// divider knows how far along it was.
+    divider_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Focus of the whole view: keyboard shortcuts and menu actions reach
     /// the app's handlers only from inside it (see `keep_focus`).
     focus: FocusHandle,
@@ -230,6 +241,7 @@ impl TailApp {
             main_window: window.window_handle(),
             applied_on_top: false,
             focus: cx.focus_handle(),
+            divider_bounds: Default::default(),
             _tasks: tasks,
             _subs: subs,
         };
@@ -609,18 +621,46 @@ impl TailApp {
     /// Merges the two grid cells on both sides of divider `ix` of the split
     /// at `path`: an empty pane gives its space to its neighbour; two panes
     /// that both show a log ask which one to keep (the other tab stays open).
-    fn merge_at(&mut self, path: &[usize], ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// How far along a divider (0..1) a point is; the dividers of a row
+    /// split run vertically.
+    fn along_divider(&self, key: &str, p: Point<Pixels>, row: bool) -> f32 {
+        match self.divider_bounds.borrow().get(key) {
+            Some(b) if row => (f32::from(p.y - b.origin.y) / f32::from(b.size.height).max(1.0)).clamp(0.0, 1.0),
+            Some(b) => (f32::from(p.x - b.origin.x) / f32::from(b.size.width).max(1.0)).clamp(0.0, 1.0),
+            None => 0.5,
+        }
+    }
+
+    /// `along`: where the divider was clicked (0..1), to pick the pair of
+    /// cells when both sides are split the other way.
+    fn merge_at(&mut self, path: &[usize], ix: usize, along: f32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(LayoutNode::Split { axis, children, .. }) = node_at(&self.ws.layout, path) else { return };
         let pane = |n: Option<&LayoutNode>| match n {
             Some(LayoutNode::Pane { id, session }) => Some((*id, session.clone())),
             _ => None,
         };
-        let (a, b) = (pane(children.get(ix)), pane(children.get(ix + 1)));
+        // Both sides split the other way into the same number of cells (e.g.
+        // two rows of two columns): merge the two cells at the click.
+        let across = match (children.get(ix), children.get(ix + 1)) {
+            (Some(LayoutNode::Split { axis: ta, children: tc, sizes: ts }), Some(LayoutNode::Split { axis: ba, children: bc, sizes: bs })) if ta == ba && ta != axis && tc.len() == bc.len() => {
+                let k = LayoutNode::child_at_fraction(ts, along);
+                if LayoutNode::child_at_fraction(bs, along) != k {
+                    window.push_notification(Notification::info("The panes on both sides of the divider do not line up there."), cx);
+                    return;
+                }
+                Some((k, pane(tc.get(k)), pane(bc.get(k))))
+            }
+            _ => None,
+        };
+        let (op, a, b) = match across {
+            Some((k, a, b)) => (MergeOp::Across(k), a, b),
+            None => (MergeOp::Cells, pane(children.get(ix)), pane(children.get(ix + 1))),
+        };
         let row = *axis == Axis::Row;
         match (a, b) {
-            // An empty pane gives its space to the other side (a pane or a split).
-            (Some((_, None)), _) => self.merge_cells(path, ix, false, cx),
-            (_, Some((_, None))) => self.merge_cells(path, ix, true, cx),
+            // An empty pane gives its space to the other side.
+            (Some((_, None)), _) => self.apply_merge(path, ix, op, false, cx),
+            (_, Some((_, None))) => self.apply_merge(path, ix, op, true, cx),
             (Some((_, Some(sa))), Some((_, Some(sb)))) => {
                 let title = |id: &SessionId| self.ws.session(id).map(|s| self.title_of(s)).unwrap_or_default();
                 let (ta, tb) = (title(&sa), title(&sb));
@@ -644,21 +684,25 @@ impl TailApp {
                                 .child(Button::new("merge-cancel").label("Cancel").on_click(|_, w, cx| w.close_dialog(cx)))
                                 .child(Button::new("merge-a").label(format!("Keep {la}")).on_click(move |_, w, cx| {
                                     w.close_dialog(cx);
-                                    let _ = m1.update(cx, |this, cx| this.merge_cells(&p1, ix, true, cx));
+                                    let _ = m1.update(cx, |this, cx| this.apply_merge(&p1, ix, op, true, cx));
                                 }))
                                 .child(Button::new("merge-b").primary().label(format!("Keep {lb}")).on_click(move |_, w, cx| {
                                     w.close_dialog(cx);
-                                    let _ = m2.update(cx, |this, cx| this.merge_cells(&p2, ix, false, cx));
+                                    let _ = m2.update(cx, |this, cx| this.apply_merge(&p2, ix, op, false, cx));
                                 })),
                         )
                 });
             }
-            _ => window.push_notification(Notification::info("Merging works on two single panes side by side. Merge the panes inside the split first."), cx),
+            _ => window.push_notification(Notification::info("These two parts of the grid cannot become one pane. Merge the panes inside them first."), cx),
         }
     }
 
-    fn merge_cells(&mut self, path: &[usize], ix: usize, keep_first: bool, cx: &mut Context<Self>) {
-        if self.ws.layout.merge_at(path, ix, keep_first) {
+    fn apply_merge(&mut self, path: &[usize], ix: usize, op: MergeOp, keep_first: bool, cx: &mut Context<Self>) {
+        let done = match op {
+            MergeOp::Cells => self.ws.layout.merge_at(path, ix, keep_first),
+            MergeOp::Across(k) => self.ws.layout.merge_across(path, ix, k, keep_first),
+        };
+        if done {
             if !self.ws.layout.contains_pane(self.focused_pane) {
                 self.focused_pane = self.ws.layout.panes()[0].0;
             }
@@ -1433,9 +1477,23 @@ impl TailApp {
                         let drag = DividerDrag { path: path.clone(), ix: i - 1 };
                         let (p1, p2) = (path.clone(), path.clone());
                         let ix = i - 1;
+                        let key = format!("div-{path:?}-{i}");
+                        let (k1, k2) = (key.clone(), key.clone());
+                        let record = self.divider_bounds.clone();
                         items.push(
                             div()
-                                .id(SharedString::from(format!("div-{path:?}-{i}")))
+                                .id(SharedString::from(key.clone()))
+                                .relative()
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| {
+                                            record.borrow_mut().insert(key.clone(), bounds);
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
                                 .flex_none()
                                 .when(row, |d| d.w(px(5.)).h_full().cursor_col_resize())
                                 .when(!row, |d| d.h(px(5.)).w_full().cursor_row_resize())
@@ -1443,10 +1501,14 @@ impl TailApp {
                                 .hover(|d| d.bg(theme.primary))
                                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Drag to resize · Middle-click or Ctrl+click to merge these two panes").build(window, cx))
                                 // Merge the panes on both sides: middle-click, or Ctrl+click.
-                                .on_mouse_up(MouseButton::Middle, cx.listener(move |this, _, w, cx| this.merge_at(&p1, ix, w, cx)))
+                                .on_mouse_up(MouseButton::Middle, cx.listener(move |this, ev: &MouseUpEvent, w, cx| {
+                                    let along = this.along_divider(&k1, ev.position, row);
+                                    this.merge_at(&p1, ix, along, w, cx);
+                                }))
                                 .on_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
                                     if ev.standard_click() && ev.modifiers().control {
-                                        this.merge_at(&p2, ix, w, cx);
+                                        let along = this.along_divider(&k2, ev.position(), row);
+                                        this.merge_at(&p2, ix, along, w, cx);
                                     }
                                 }))
                                 .on_drag(drag, |_, _, _, cx| cx.new(|_| DragGhost("".into())))
@@ -1679,14 +1741,21 @@ impl TailApp {
                 })
                 .when(session.is_some(), |d| d.child(self.pane_open_menu(pane, true, cx)))
                 .child(lb(Button::new(("split-r", pane as usize)).xsmall().ghost().icon(IconName::PanelRight), "Split right").tooltip("Split right").on_click(cx.listener(move |this, _, _, cx| {
+                    // The header's own click would focus this pane again.
+                    cx.stop_propagation();
                     this.focused_pane = pane;
                     this.split_focused(DropZone::Right, cx);
                 })))
                 .child(lb(Button::new(("split-d", pane as usize)).xsmall().ghost().icon(IconName::PanelBottom), "Split down").tooltip("Split down").on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
                     this.focused_pane = pane;
                     this.split_focused(DropZone::Bottom, cx);
                 })))
-                .when(multi, |d| d.child(Button::new(("close-pane", pane as usize)).xsmall().ghost().icon(IconName::Close).tooltip("Close pane (the tab stays open)").on_click(cx.listener(move |this, _, _, cx| this.close_pane(pane, cx)))))
+                .when(multi, |d| d.child(Button::new(("close-pane", pane as usize)).xsmall().ghost().icon(IconName::Close).tooltip("Close pane (the tab stays open)").on_click(cx.listener(move |this, _, _, cx| {
+                    // Otherwise the header's click focuses the pane just removed.
+                    cx.stop_propagation();
+                    this.close_pane(pane, cx);
+                }))))
                 .when_some(drag, |d, drag| d.on_drag(drag, |d: &DraggedTab, _, _, cx| cx.new(|_| DragGhost(d.title.clone()))))
                 .on_click(cx.listener(move |this, _, _, cx| this.focus_pane(pane, cx)))
         };
