@@ -37,8 +37,12 @@ A fast log tail viewer for Windows 11.
 
 ## Run
 
-`target\release\tailpane.exe` — a single file, nothing to install. Open files with Ctrl+O, by dropping
-them on the window, from an empty pane's buttons, or with `tailpane.exe file1.log file2.log`.
+Download the zip (or the single exe) from the Releases page, or build it (below). It is one file with
+nothing to install, and it does not need the Visual C++ Redistributable. The exe is not signed yet, so
+Windows may show a SmartScreen warning the first time: More info › Run anyway.
+
+Open files with Ctrl+O, by dropping them on the window, from an empty pane's buttons, or with
+`tailpane.exe file1.log file2.log`.
 
 ## Workspaces
 
@@ -220,7 +224,12 @@ dropped when full) and deleted when the tab closes.
 
 ## Build
 
-Requirements: Rust stable (MSVC) and Visual Studio C++ build tools with a Windows SDK.
+Requirements: Rust (the version in `rust-toolchain.toml`, MSVC) and Visual Studio C++ build tools with a
+Windows SDK. The C runtime is linked statically (`.cargo/config.toml`).
+
+Releases: push a tag `vX.Y.Z` matching the version in `Cargo.toml`; the Release workflow
+(`.github/workflows/release.yml`) builds and tests on Windows and publishes the zip, the exe and
+SHA-256 checksums with the notes from `CHANGELOG.md`. "Run workflow" builds without releasing.
 
 ```sh
 scripts/cargo-retry.sh build --release -p tailpane          # target/release/tailpane.exe
