@@ -1,6 +1,7 @@
 //! Local SSH server for manual UI testing (NOT for real use).
 //! Listens on 127.0.0.1:<port> (default 2299; pass a port as the first argument),
-//! user "tester", password "pw" (or the test key).
+//! user "tester", password "pw", or the key file it prints at start-up
+//! (passphrase "secret"; new keys every run).
 //! Any command prints "[command] line N" every 200 ms; "exit N" exits with N.
 //! Run: cargo run -p tail-ssh --example test_server [port]
 
@@ -13,8 +14,20 @@ use russh::keys::PublicKey;
 use russh::server::{self, Auth, Msg, Server as _, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
 
-fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join(name)
+/// Keys made fresh for each run (none are kept in the repository): the
+/// server's host key, and a client key saved in `dir`, encrypted with the
+/// passphrase "secret".
+fn test_keys(dir: &std::path::Path) -> (russh::keys::PrivateKey, PublicKey, PathBuf) {
+    use russh::keys::ssh_key::LineEnding;
+    use russh::keys::{Algorithm, PrivateKey};
+    let mut rng = getrandom::rand_core::UnwrapErr(getrandom::SysRng);
+    let host = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+    let client = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+    let public = client.public_key().clone();
+    let file = dir.join("client_ed25519");
+    let encrypted = client.encrypt(&mut getrandom::SysRng, "secret").unwrap();
+    std::fs::write(&file, encrypted.to_openssh(LineEnding::LF).unwrap().as_bytes()).unwrap();
+    (host, public, file)
 }
 
 #[derive(Clone)]
@@ -76,12 +89,14 @@ impl server::Handler for TestServer {
 
 #[tokio::main]
 async fn main() {
-    let host_key = russh::keys::load_secret_key(fixture("host_ed25519"), None).unwrap();
-    let client_key = russh::keys::load_public_key(fixture("client_ed25519.pub")).unwrap();
+    let keys = std::env::temp_dir().join("tailpane-test-server");
+    std::fs::create_dir_all(&keys).unwrap();
+    let (host_key, client_key, client_key_file) = test_keys(&keys);
     let mut srv = TestServer { client_key, commands: Arc::new(Mutex::new(Vec::new())), handles: Arc::new(Mutex::new(Vec::new())) };
     let config = Arc::new(server::Config { keys: vec![host_key], ..Default::default() });
     let port: u16 = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(2299);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap_or_else(|e| panic!("cannot listen on 127.0.0.1:{port}: {e}"));
     println!("test SSH server on 127.0.0.1:{port} (user tester / password pw)");
+    println!("key file: {} (passphrase: secret)", client_key_file.display());
     srv.run_on_socket(config, &listener).await.unwrap();
 }

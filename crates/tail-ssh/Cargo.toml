@@ -13,4 +13,6 @@ parking_lot.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Test keys are generated at run time (system random numbers).
+getrandom = { version = "0.4", features = ["sys_rng"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros", "net"] }

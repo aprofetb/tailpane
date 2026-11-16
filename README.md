@@ -71,6 +71,10 @@ last become the shared settings; each profile's old settings file is kept as
 
 ## Keyboard
 
+Default shortcuts below. Change, add or remove them in Settings › Keyboard shortcuts: search,
+"Changed only", reset one or all. Press the new keys (a second key within a second makes a chord,
+e.g. Ctrl+K then W); keys already used by another action move to the new one.
+
 | Keys | Action |
 |---|---|
 | Ctrl+O / Ctrl+Shift+O / Ctrl+Shift+R | Open file / remote log (SSH) / local command |
@@ -243,7 +247,7 @@ scripts/cargo-retry.sh test -p tail-core -p tail-app -p tail-ssh -p tailpane
 |---|---|
 | `crates/tail-core` | Engine, no UI: line index, file following, streams, local commands, search, filters |
 | `crates/tail-app` | Model, no UI: settings, sessions, grid tree and drop logic, workspaces, SSH host profiles, credentials |
-| `crates/tail-ssh` | SSH command streams (russh): auth, known-hosts, keepalive, reconnect; `examples/test_server.rs` is a local test server |
+| `crates/tail-ssh` | SSH command streams (russh): auth, known-hosts, keepalive, reconnect; `examples/test_server.rs` is a local test server (it prints a fresh key file to use) |
 | `crates/tailpane` | The GPUI desktop app |
 | `crates/tail-bench` | Workload generator and engine benchmarks |
 

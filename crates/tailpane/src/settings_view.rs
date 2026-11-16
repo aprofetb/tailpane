@@ -12,7 +12,7 @@ use tail_app::{FlashOn, HighlightRule, InitialLoad, Settings, TabPosition};
 use crate::app::TailApp;
 use crate::live::{UiConfig, update_settings};
 
-const SECTIONS: [&str; 9] = ["Appearance", "Themes", "Reading", "Behaviour", "Workspaces", "Highlighting", "Remote", "Import / Export", "About"];
+const SECTIONS: [&str; 10] = ["Appearance", "Themes", "Reading", "Behaviour", "Keyboard shortcuts", "Workspaces", "Highlighting", "Remote", "Import / Export", "About"];
 const COLORS: [&str; 11] = ["error", "warning", "info", "success", "muted", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"];
 
 struct RuleInputs {
@@ -33,6 +33,7 @@ pub struct SettingsView {
     theme_editor: Option<Entity<crate::theme_editor::ThemeEditor>>,
     backup: Option<Entity<crate::backup_view::BackupView>>,
     workspaces: Option<Entity<crate::workspaces_view::WorkspacesView>>,
+    shortcuts: Option<Entity<crate::shortcuts_view::ShortcutsView>>,
     font: Entity<InputState>,
     font_size: Entity<InputState>,
     line_height: Entity<InputState>,
@@ -69,6 +70,7 @@ impl SettingsView {
             theme_editor: None,
             backup: None,
             workspaces: None,
+            shortcuts: None,
             font: mk(s.font_family.clone(), window, cx),
             font_size: mk(s.font_size.to_string(), window, cx),
             line_height: mk(s.line_height.to_string(), window, cx),
@@ -246,6 +248,7 @@ impl SettingsView {
         self.section = i;
         match SECTIONS[i] {
             "Themes" if self.theme_editor.is_none() => self.theme_editor = Some(cx.new(|cx| crate::theme_editor::ThemeEditor::new(window, cx))),
+            "Keyboard shortcuts" if self.shortcuts.is_none() => self.shortcuts = Some(cx.new(|cx| crate::shortcuts_view::ShortcutsView::new(window, cx))),
             "Workspaces" if self.workspaces.is_none() => {
                 let app = self.app.clone();
                 self.workspaces = Some(cx.new(|cx| crate::workspaces_view::WorkspacesView::new(app, window, cx)));
@@ -478,6 +481,10 @@ impl Render for SettingsView {
                     })))
                     .into_any_element()
             }
+            "Keyboard shortcuts" => match &self.shortcuts {
+                Some(v) => v.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             "Workspaces" => match &self.workspaces {
                 Some(p) => p.clone().into_any_element(),
                 None => div().into_any_element(),

@@ -15,8 +15,20 @@ use russh::{Channel, ChannelId};
 use tail_core::{Engine, LogSource, SourceOptions, Status};
 use tail_ssh::{FeedConfig, HostKeyStatus, HostKeyVerifier, SshAuth, SshFeed, SshTarget};
 
-fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join(name)
+/// Keys made fresh for each run (none are kept in the repository): the
+/// server's host key, and a client key saved in `dir`, encrypted with the
+/// passphrase "secret".
+fn test_keys(dir: &std::path::Path) -> (russh::keys::PrivateKey, PublicKey, PathBuf) {
+    use russh::keys::ssh_key::LineEnding;
+    use russh::keys::{Algorithm, PrivateKey};
+    let mut rng = getrandom::rand_core::UnwrapErr(getrandom::SysRng);
+    let host = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+    let client = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+    let public = client.public_key().clone();
+    let file = dir.join("client_ed25519");
+    let encrypted = client.encrypt(&mut getrandom::SysRng, "secret").unwrap();
+    std::fs::write(&file, encrypted.to_openssh(LineEnding::LF).unwrap().as_bytes()).unwrap();
+    (host, public, file)
 }
 
 #[derive(Clone)]
@@ -79,13 +91,16 @@ struct Server {
     port: u16,
     commands: Arc<Mutex<Vec<String>>>,
     handles: Arc<Mutex<Vec<server::Handle>>>,
+    /// Client key file (passphrase "secret").
+    client_key_file: PathBuf,
+    _keys: tempfile::TempDir,
     _rt: tokio::runtime::Runtime,
 }
 
 fn start_server() -> Server {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    let host_key = russh::keys::load_secret_key(fixture("host_ed25519"), None).unwrap();
-    let client_key = russh::keys::load_public_key(fixture("client_ed25519.pub")).unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let (host_key, client_key, client_key_file) = test_keys(keys.path());
     let commands = Arc::new(Mutex::new(Vec::new()));
     let handles = Arc::new(Mutex::new(Vec::new()));
     let mut srv = TestServer { client_key, commands: commands.clone(), handles: handles.clone() };
@@ -95,7 +110,7 @@ fn start_server() -> Server {
     rt.spawn(async move {
         let _ = srv.run_on_socket(config, &listener).await;
     });
-    Server { port, commands, handles, _rt: rt }
+    Server { port, commands, handles, client_key_file, _keys: keys, _rt: rt }
 }
 
 struct CountingVerifier {
@@ -179,7 +194,7 @@ fn key_file_with_passphrase() {
     let eng = Engine::new();
     let w = eng.open_stream("remote", SourceOptions::default()).unwrap();
     let src = w.source().clone();
-    let auth = SshAuth::Key { path: fixture("client_ed25519"), passphrase: Some("secret".into()) };
+    let auth = SshAuth::Key { path: srv.client_key_file.clone(), passphrase: Some("secret".into()) };
     let _feed = SshFeed::start(w, config(srv.port, auth, dir.path().join("kh"), v, "tail"));
     wait_for("lines", 10, || src.snapshot().line_count >= 3);
 }

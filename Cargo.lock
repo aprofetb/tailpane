@@ -7223,7 +7223,7 @@ dependencies = [
 
 [[package]]
 name = "tail-app"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "argon2 0.5.3",
@@ -7240,7 +7240,7 @@ dependencies = [
 
 [[package]]
 name = "tail-bench"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "tail-core",
@@ -7248,7 +7248,7 @@ dependencies = [
 
 [[package]]
 name = "tail-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "encoding_rs",
  "memchr",
@@ -7260,8 +7260,9 @@ dependencies = [
 
 [[package]]
 name = "tail-ssh"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
+ "getrandom 0.4.3",
  "parking_lot",
  "russh",
  "tail-core",
@@ -7271,7 +7272,7 @@ dependencies = [
 
 [[package]]
 name = "tailpane"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "embed-resource",

@@ -96,6 +96,9 @@ pub struct Settings {
     pub highlight_rules: Vec<HighlightRule>,
     pub recent_files: Vec<PathBuf>,
     pub recent_limit: usize,
+    /// Changed keyboard shortcuts: action id -> shortcuts (an empty list
+    /// removes the default ones). Actions not listed use their defaults.
+    pub keybindings: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Settings {
@@ -130,6 +133,7 @@ impl Default for Settings {
             highlight_rules: default_highlight_rules(),
             recent_files: Vec::new(),
             recent_limit: 20,
+            keybindings: Default::default(),
         }
     }
 }

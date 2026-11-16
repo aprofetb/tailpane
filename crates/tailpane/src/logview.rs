@@ -713,7 +713,11 @@ impl Render for LogView {
         let cfg = cx.global::<UiConfig>();
         let s = &cfg.settings;
         let font_size = (s.font_size * self.zoom).max(4.0);
-        let rh = (font_size * s.line_height).round().max(6.0);
+        // A whole number of *device* pixels per row: text lines snap to device
+        // pixels, so a fractional row height (e.g. 21 px at 150% = 31.5)
+        // makes selection and highlight bands drift away from the text.
+        let scale = window.scale_factor().max(0.5);
+        let rh = ((font_size * s.line_height * scale).round() / scale).max(6.0);
         let mono = cfg.mono_family.clone();
         let wrap = self.wrap_override.unwrap_or(s.wrap_lines);
         // Real advance of the monospace font, for columns and selection.

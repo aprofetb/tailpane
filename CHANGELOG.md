@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 (2026-11-16)
+
+- Settings › Keyboard shortcuts: every action with its keys; change, add, remove or reset them (one
+  or all), search, "Changed only". Recording takes chords (Ctrl+K then W); keys already used by
+  another action move to the new one. Changes apply at once, and button tooltips and menus show the
+  current keys.
+- Fix: at some zoom levels (depending on font size and display scaling) the selection and the
+  current-line highlight drifted away from the text.
+- The SSH tests and the local test server generate their keys at run time; no keys are kept in the
+  repository.
+
 ## 0.5.0 (2026-11-16)
 
 Profiles and saved layouts are replaced by one idea: workspaces.

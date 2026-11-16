@@ -14,6 +14,7 @@ mod picker;
 mod workspaces_view;
 mod selection;
 mod settings_view;
+mod shortcuts_view;
 mod theme;
 mod theme_editor;
 mod pip;
@@ -55,7 +56,7 @@ macro_rules! own_icons {
         const OWN_ICONS: &[(&str, &[u8])] = &[$((concat!("icons/", $name, ".svg"), include_bytes!(concat!("../assets/icons/", $name, ".svg")))),*];
     };
 }
-own_icons!("wrap-text", "app-window", "picture-in-picture-2", "pin", "pin-off", "settings-2", "external-link", "maximize-2", "minimize-2");
+own_icons!("wrap-text", "app-window", "picture-in-picture-2", "pin", "pin-off", "settings-2", "external-link", "maximize-2", "minimize-2", "pencil", "rotate-ccw");
 
 impl AssetSource for TailAssets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
@@ -160,7 +161,7 @@ fn main() {
         cx.set_app_identity("Tailpane.LogViewer", "Tailpane");
         gpui_kit::init(cx);
         theme::init(cx);
-        actions::bind(cx);
+        actions::apply(cx);
         match choice {
             Some(p) => {
                 let at = bounds.as_deref().and_then(parse_bounds);
@@ -199,6 +200,8 @@ pub fn start_workspace(name: &str, paths: Vec<PathBuf>, at: Option<WindowBounds>
     let theme_setting = settings.theme.clone();
     let cfg = UiConfig::new(settings, cx);
     cx.set_global(cfg);
+    // The user's shortcuts (settings are loaded only now).
+    actions::apply(cx);
     theme::apply(&theme_setting, None, cx);
 
     let title = if name == workspaces::DEFAULT { "Tailpane".to_string() } else { format!("Tailpane — {name}") };

@@ -154,6 +154,8 @@ pub struct TailApp {
     main_window: AnyWindowHandle,
     /// Always-on-top state last applied to the main window.
     applied_on_top: bool,
+    /// Keyboard shortcut changes last applied to the keymap.
+    applied_keys: std::collections::BTreeMap<String, Vec<String>>,
     /// This workspace's accent colour (title bar tint and name).
     accent: Option<Hsla>,
     /// Handed over to another window (switch or rename): stop saving here.
@@ -245,6 +247,7 @@ impl TailApp {
             pips: Vec::new(),
             main_window: window.window_handle(),
             applied_on_top: false,
+            applied_keys: cx.global::<UiConfig>().settings.keybindings.clone(),
             accent: workspaces::accent(&tail_app::paths::workspace()).as_deref().and_then(parse_hex),
             leaving: false,
             focus: cx.focus_handle(),
@@ -572,6 +575,11 @@ impl TailApp {
             p.view.update(cx, |_, cx| cx.notify());
         }
         self.apply_on_top(window, cx);
+        // Shortcuts changed outside Settings › Keyboard shortcuts (e.g. import).
+        if s.keybindings != self.applied_keys {
+            self.applied_keys = s.keybindings.clone();
+            crate::actions::apply(cx);
+        }
         self.engine.kick();
         let _ = s.save();
         cx.notify();
@@ -1257,7 +1265,7 @@ impl TailApp {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Close)
-                    .tooltip("Close tab (Ctrl+W)")
+                    .tooltip(crate::actions::tip("Close tab", "CloseTab", cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_session(&close_id, window, cx);
@@ -1558,12 +1566,12 @@ impl TailApp {
                                     .when(on_top, |b| b.primary())
                                     .when(!on_top, |b| b.ghost())
                                     .icon(Icon::empty().path(if on_top { "icons/pin.svg" } else { "icons/pin-off.svg" }))
-                                    .tooltip(if on_top { "Always on top: on (Ctrl+Shift+A)" } else { "Keep this window on top of other apps (Ctrl+Shift+A)" })
+                                    .tooltip(if on_top { crate::actions::tip("Always on top: on", "ToggleAlwaysOnTop", cx) } else { crate::actions::tip("Keep this window on top of other apps", "ToggleAlwaysOnTop", cx) })
                                     .on_click(cx.listener(|_, _, _, cx| toggle_on_top(cx)))
                             })
-                            .child(Button::new("tabpos").ghost().small().icon(if top_tabs { IconName::PanelLeft } else { IconName::PanelBottom }).tooltip(if top_tabs { "Show tabs on the left (Ctrl+Shift+B)" } else { "Show tabs on top (Ctrl+Shift+B)" }).on_click(cx.listener(|_, _, _, cx| toggle_tab_position(cx))))
+                            .child(Button::new("tabpos").ghost().small().icon(if top_tabs { IconName::PanelLeft } else { IconName::PanelBottom }).tooltip(if top_tabs { crate::actions::tip("Show tabs on the left", "ToggleTabPosition", cx) } else { crate::actions::tip("Show tabs on top", "ToggleTabPosition", cx) }).on_click(cx.listener(|_, _, _, cx| toggle_tab_position(cx))))
                             .child(Button::new("theme").ghost().small().icon(if dark { IconName::Sun } else { IconName::Moon }).tooltip("Toggle light/dark").on_click(cx.listener(|_, _, _, cx| toggle_theme(cx))))
-                            .child(Button::new("settings").ghost().small().icon(IconName::Settings).tooltip("Settings (Ctrl+,)").on_click(cx.listener(|this, _, w, cx| this.toggle_settings(w, cx)))),
+                            .child(Button::new("settings").ghost().small().icon(IconName::Settings).tooltip(crate::actions::tip("Settings", "OpenSettings", cx)).on_click(cx.listener(|this, _, w, cx| this.toggle_settings(w, cx)))),
                     ),
             )
     }
@@ -1833,7 +1841,7 @@ impl TailApp {
         let id = id.clone();
         vec![
             lb(toggle(Button::new(("follow", n)).xsmall(), follow).icon(IconName::ArrowDown), "Follow")
-                .tooltip(if follow { "Following new lines (click to pause)" } else { "Paused — click to follow (End)" })
+                .tooltip(if follow { "Following new lines (click to pause)".to_string() } else { crate::actions::tip("Paused — click to follow", "FollowTail", cx) })
                 .on_click(cx.listener(move |_, _, _, cx| {
                     v1.update(cx, |v, cx| {
                         let f = !v.follow;
@@ -1841,16 +1849,16 @@ impl TailApp {
                     });
                 }))
                 .into_any_element(),
-            lb(toggle(Button::new(("find", n)).xsmall(), find_on).icon(IconName::Search), "Find").tooltip("Find (Ctrl+F, F3 next, Esc closes)").on_click(cx.listener(move |_, _, w, cx| v2.update(cx, |v, cx| v.toggle_find_bar(w, cx)))).into_any_element(),
+            lb(toggle(Button::new(("find", n)).xsmall(), find_on).icon(IconName::Search), "Find").tooltip(crate::actions::tip("Find", "Find", cx)).on_click(cx.listener(move |_, _, w, cx| v2.update(cx, |v, cx| v.toggle_find_bar(w, cx)))).into_any_element(),
             lb(toggle(Button::new(("filter", n)).xsmall(), filter_on).icon(IconName::Eye), "Filter")
-                .tooltip("Show or hide lines matching text or a regex (Ctrl+Shift+F, Esc closes)")
+                .tooltip(crate::actions::tip("Filter: show or hide lines matching text or a regex", "ToggleFilter", cx))
                 .on_click(cx.listener(move |_, _, w, cx| v3.update(cx, |v, cx| v.toggle_filter_bar(w, cx))))
                 .into_any_element(),
-            lb(toggle(Button::new(("wrap", n)).xsmall(), wrap_on).icon(Icon::empty().path("icons/wrap-text.svg")), "Wrap").tooltip("Wrap long lines in this view (Alt+Z)").on_click(cx.listener(move |_, _, _, cx| v4.update(cx, |v, cx| v.toggle_wrap(cx)))).into_any_element(),
-            Button::new(("zoom-out", n)).xsmall().ghost().icon(IconName::Minus).tooltip("Smaller text in this view (Ctrl+-)").on_click(cx.listener(move |_, _, _, cx| v5.update(cx, |v, cx| v.set_zoom(v.zoom - 0.1, cx)))).into_any_element(),
-            Button::new(("zoom-reset", n)).xsmall().ghost().label(format!("{:.0}%", zoom * 100.0)).tooltip("Reset text size (Ctrl+0)").on_click(cx.listener(move |_, _, _, cx| v6.update(cx, |v, cx| v.set_zoom(1.0, cx)))).into_any_element(),
-            Button::new(("zoom-in", n)).xsmall().ghost().icon(IconName::Plus).tooltip("Larger text in this view (Ctrl+=, Ctrl+wheel)").on_click(cx.listener(move |_, _, _, cx| v7.update(cx, |v, cx| v.set_zoom(v.zoom + 0.1, cx)))).into_any_element(),
-            lb(Button::new(("info", n)).xsmall().ghost().icon(IconName::Info), "Info").tooltip("Session info: host, command, file… (Ctrl+I)").on_click(cx.listener(move |this, _, w, cx| crate::info::open(this, id.clone(), w, cx))).into_any_element(),
+            lb(toggle(Button::new(("wrap", n)).xsmall(), wrap_on).icon(Icon::empty().path("icons/wrap-text.svg")), "Wrap").tooltip(crate::actions::tip("Wrap long lines in this view", "ToggleWrap", cx)).on_click(cx.listener(move |_, _, _, cx| v4.update(cx, |v, cx| v.toggle_wrap(cx)))).into_any_element(),
+            Button::new(("zoom-out", n)).xsmall().ghost().icon(IconName::Minus).tooltip(crate::actions::tip("Smaller text in this view", "ZoomOut", cx)).on_click(cx.listener(move |_, _, _, cx| v5.update(cx, |v, cx| v.set_zoom(v.zoom - 0.1, cx)))).into_any_element(),
+            Button::new(("zoom-reset", n)).xsmall().ghost().label(format!("{:.0}%", zoom * 100.0)).tooltip(crate::actions::tip("Reset text size", "ZoomReset", cx)).on_click(cx.listener(move |_, _, _, cx| v6.update(cx, |v, cx| v.set_zoom(1.0, cx)))).into_any_element(),
+            Button::new(("zoom-in", n)).xsmall().ghost().icon(IconName::Plus).tooltip(crate::actions::tip("Larger text in this view (also Ctrl+wheel)", "ZoomIn", cx)).on_click(cx.listener(move |_, _, _, cx| v7.update(cx, |v, cx| v.set_zoom(v.zoom + 0.1, cx)))).into_any_element(),
+            lb(Button::new(("info", n)).xsmall().ghost().icon(IconName::Info), "Info").tooltip(crate::actions::tip("Session info: host, command, file…", "SessionInfo", cx)).on_click(cx.listener(move |this, _, w, cx| crate::info::open(this, id.clone(), w, cx))).into_any_element(),
         ]
     }
 
@@ -1888,8 +1896,8 @@ impl TailApp {
                 .when_some(view.clone().zip(session.cloned()), |d, (v, id)| d.children(self.view_buttons(pane as usize, &v, &id, cx)))
                 .when_some(session.cloned(), |d, id| {
                     let id2 = id.clone();
-                    d.child(lb(Button::new(("float", pane as usize)).xsmall().ghost().icon(Icon::empty().path("icons/app-window.svg")), "Float").tooltip("Floating copy over the grid (Ctrl+Shift+N)").on_click(cx.listener(move |this, _, w, cx| this.open_float(&id, w, cx))))
-                        .child(lb(Button::new(("pip", pane as usize)).xsmall().ghost().icon(Icon::empty().path("icons/picture-in-picture-2.svg")), "PiP").tooltip("Picture in picture: a small window on top of other apps (Ctrl+Shift+P)").on_click(cx.listener(move |this, _, _, cx| this.open_pip(&id2, cx))))
+                    d.child(lb(Button::new(("float", pane as usize)).xsmall().ghost().icon(Icon::empty().path("icons/app-window.svg")), "Float").tooltip(crate::actions::tip("Floating copy over the grid", "FloatTab", cx)).on_click(cx.listener(move |this, _, w, cx| this.open_float(&id, w, cx))))
+                        .child(lb(Button::new(("pip", pane as usize)).xsmall().ghost().icon(Icon::empty().path("icons/picture-in-picture-2.svg")), "PiP").tooltip(crate::actions::tip("Picture in picture: a small window on top of other apps", "PipTab", cx)).on_click(cx.listener(move |this, _, _, cx| this.open_pip(&id2, cx))))
                 })
                 .when(session.is_some(), |d| d.child(self.pane_open_menu(pane, true, cx)))
                 .child(lb(Button::new(("split-r", pane as usize)).xsmall().ghost().icon(IconName::PanelRight), "Split right").tooltip("Split right").on_click(cx.listener(move |this, _, _, cx| {
