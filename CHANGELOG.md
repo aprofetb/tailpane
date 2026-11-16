@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3 (2026-11-16)
+
+- Dragged grid dividers snap to any parallel divider within 8 px, so panes in different rows (or
+  columns) line up exactly. Hold Alt while dragging to place a divider freely.
+- A dragged divider's centre now stays exactly under the mouse.
+
 ## 0.4.2 (2026-11-16)
 
 - Merge panes from different splits: on a divider between two rows of panes (or two columns),

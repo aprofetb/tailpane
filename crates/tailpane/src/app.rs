@@ -88,6 +88,10 @@ enum MergeOp {
 }
 
 const FLOAT_MIN_W: f32 = 260.0;
+/// Thickness of a grid divider.
+const DIVIDER: f32 = 5.0;
+/// A dragged divider snaps to a parallel divider this close (pixels).
+const SNAP: f32 = 8.0;
 const FLOAT_MIN_H: f32 = 120.0;
 
 /// A divider between two children of a split.
@@ -152,7 +156,7 @@ pub struct TailApp {
     applied_on_top: bool,
     /// Screen bounds of each split divider (last frame), so a click on a
     /// divider knows how far along it was.
-    divider_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
+    divider_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, (Bounds<Pixels>, Vec<usize>)>>>,
     /// Focus of the whole view: keyboard shortcuts and menu actions reach
     /// the app's handlers only from inside it (see `keep_focus`).
     focus: FocusHandle,
@@ -621,10 +625,33 @@ impl TailApp {
     /// Merges the two grid cells on both sides of divider `ix` of the split
     /// at `path`: an empty pane gives its space to its neighbour; two panes
     /// that both show a log ask which one to keep (the other tab stays open).
+    /// The centre of the nearest parallel divider within `SNAP` of `pos`
+    /// (window coordinates), ignoring the dragged one and the dividers that
+    /// move with it (inside the two panes being resized).
+    fn snap_target(&self, d: &DividerDrag, pos: f32, row: bool) -> Option<f32> {
+        let me = format!("div-{:?}-{}", d.path, d.ix + 1);
+        let moving = |owner: &[usize]| owner.len() > d.path.len() && owner.starts_with(&d.path) && (owner[d.path.len()] == d.ix || owner[d.path.len()] == d.ix + 1);
+        let map = self.divider_bounds.borrow();
+        let mut best: Option<(f32, f32)> = None;
+        for (key, (b, owner)) in map.iter() {
+            // Dividers of a row split are vertical (taller than wide).
+            let vertical = b.size.height > b.size.width;
+            if *key == me || vertical != row || moving(owner) {
+                continue;
+            }
+            let c = if row { f32::from(b.origin.x) + f32::from(b.size.width) / 2.0 } else { f32::from(b.origin.y) + f32::from(b.size.height) / 2.0 };
+            let dist = (c - pos).abs();
+            if dist <= SNAP && best.is_none_or(|(bd, _)| dist < bd) {
+                best = Some((dist, c));
+            }
+        }
+        best.map(|(_, c)| c)
+    }
+
     /// How far along a divider (0..1) a point is; the dividers of a row
     /// split run vertically.
     fn along_divider(&self, key: &str, p: Point<Pixels>, row: bool) -> f32 {
-        match self.divider_bounds.borrow().get(key) {
+        match self.divider_bounds.borrow().get(key).map(|e| e.0) {
             Some(b) if row => (f32::from(p.y - b.origin.y) / f32::from(b.size.height).max(1.0)).clamp(0.0, 1.0),
             Some(b) => (f32::from(p.x - b.origin.x) / f32::from(b.size.width).max(1.0)).clamp(0.0, 1.0),
             None => 0.5,
@@ -1480,6 +1507,7 @@ impl TailApp {
                         let key = format!("div-{path:?}-{i}");
                         let (k1, k2) = (key.clone(), key.clone());
                         let record = self.divider_bounds.clone();
+                        let owner = path.clone();
                         items.push(
                             div()
                                 .id(SharedString::from(key.clone()))
@@ -1487,7 +1515,7 @@ impl TailApp {
                                 .child(
                                     canvas(
                                         move |bounds, _, _| {
-                                            record.borrow_mut().insert(key.clone(), bounds);
+                                            record.borrow_mut().insert(key.clone(), (bounds, owner.clone()));
                                         },
                                         |_, _, _, _| {},
                                     )
@@ -1495,8 +1523,8 @@ impl TailApp {
                                     .size_full(),
                                 )
                                 .flex_none()
-                                .when(row, |d| d.w(px(5.)).h_full().cursor_col_resize())
-                                .when(!row, |d| d.h(px(5.)).w_full().cursor_row_resize())
+                                .when(row, |d| d.w(px(DIVIDER)).h_full().cursor_col_resize())
+                                .when(!row, |d| d.h(px(DIVIDER)).w_full().cursor_row_resize())
                                 .bg(theme.border)
                                 .hover(|d| d.bg(theme.primary))
                                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Drag to resize · Middle-click or Ctrl+click to merge these two panes").build(window, cx))
@@ -1539,7 +1567,18 @@ impl TailApp {
                         } else {
                             (ev.event.position.y, ev.bounds.origin.y, ev.bounds.size.height)
                         };
-                        let frac = (f32::from(pos - origin) / f32::from(len).max(1.0)).clamp(0.0, 1.0);
+                        // The divider's centre follows the mouse, or snaps to a
+                        // parallel divider nearby (hold Alt to place freely).
+                        let mut target = f32::from(pos);
+                        if !ev.event.modifiers.alt
+                            && let Some(c) = this.snap_target(&d, target, row)
+                        {
+                            target = c;
+                        }
+                        // Panes get `fraction x (length - dividers)`; this divider's
+                        // centre is after panes 0..=ix and ix dividers, plus half its width.
+                        let avail = (f32::from(len) - (n - 1) as f32 * DIVIDER).max(1.0);
+                        let frac = ((target - f32::from(origin) - d.ix as f32 * DIVIDER - DIVIDER / 2.0) / avail).clamp(0.0, 1.0);
                         if let Some(LayoutNode::Split { sizes, .. }) = node_at(&this.ws.layout, &my_path) {
                             let mut s = sizes.clone();
                             if s.len() != n {
@@ -2050,6 +2089,8 @@ impl Render for TailApp {
         let show_status = self.settings(cx).show_status_bar;
         let dragging_tab = cx.has_active_drag();
         let layout = self.ws.layout.clone();
+        // Dividers record their bounds while drawing; drop the old layout's.
+        self.divider_bounds.borrow_mut().clear();
         let grid = self.render_node(&layout, vec![], cx);
         let edges = if dragging_tab { self.render_edge_zones(cx) } else { vec![] };
 
