@@ -19,6 +19,7 @@ use tail_core::{FilterSpec, LineFilter, LogSource, MatchOptions, Matcher, Snapsh
 use crate::actions::*;
 use crate::highlight::{self, SegStyle};
 use crate::live::UiConfig;
+use crate::selection::{Pos, Selection, copy_text, word_at};
 use crate::theme::slot_color;
 
 /// Longest part of a line that is laid out (the rest is cut with "…").
@@ -27,6 +28,7 @@ const DISPLAY_CAP: usize = 4096;
 const COPY_CAP: u64 = 200_000;
 
 pub struct ThumbDrag(EntityId);
+pub struct HThumbDrag(EntityId);
 struct EmptyDrag;
 impl Render for EmptyDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -59,7 +61,12 @@ pub enum LogViewEvent {
     Activated,
     /// Find/filter text changed (persisted with the session).
     FilterChanged(Option<String>),
+    /// Per-pane wrap or zoom changed (persisted with the session).
+    PrefsChanged { wrap: Option<bool>, zoom: f32 },
 }
+
+pub const ZOOM_MIN: f32 = 0.5;
+pub const ZOOM_MAX: f32 = 3.0;
 
 impl EventEmitter<LogViewEvent> for LogView {}
 
@@ -73,8 +80,20 @@ pub struct LogView {
     wheel_rest: f32,
     scroll_x: f32,
     lines_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// Selected source lines (anchor, head).
-    sel: Option<(u64, u64)>,
+    sel: Option<Selection>,
+    /// This pane's wrap choice (`None` = the setting).
+    wrap_override: Option<bool>,
+    /// Text zoom of this pane.
+    pub zoom: f32,
+    /// Layout of the last frame, for mouse hit-testing.
+    last_cw: f32,
+    last_gutter_w: f32,
+    last_rh: f32,
+    last_wrap: bool,
+    /// Longest displayed line (characters) in the last frame.
+    last_max_cols: usize,
+    /// The horizontal scrollbar was shown last frame (it takes a row's space).
+    last_hbar: bool,
     selecting: bool,
     find: Option<FindBar>,
     filter: Option<FilterBar>,
@@ -96,7 +115,7 @@ impl Focusable for LogView {
 }
 
 impl LogView {
-    pub fn new(session: SessionId, source: Arc<LogSource>, follow: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: SessionId, source: Arc<LogSource>, follow: bool, wrap_override: Option<bool>, zoom: f32, cx: &mut Context<Self>) -> Self {
         let snap = source.snapshot();
         LogView {
             session,
@@ -108,6 +127,14 @@ impl LogView {
             scroll_x: 0.0,
             lines_bounds: Rc::new(Cell::new(Bounds::default())),
             sel: None,
+            wrap_override,
+            zoom: zoom.clamp(ZOOM_MIN, ZOOM_MAX),
+            last_cw: 8.0,
+            last_gutter_w: 0.0,
+            last_rh: 18.0,
+            last_wrap: false,
+            last_max_cols: 0,
+            last_hbar: false,
             selecting: false,
             find: None,
             filter: None,
@@ -139,7 +166,7 @@ impl LogView {
     }
 
     pub fn selection_len(&self) -> u64 {
-        self.sel.map(|(a, b)| a.abs_diff(b) + 1).unwrap_or(0)
+        self.sel.filter(|s| !s.is_empty()).map(|s| s.line_count()).unwrap_or(0)
     }
 
     pub fn set_follow(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -314,7 +341,7 @@ impl LogView {
 
     fn close_filter(&mut self, cx: &mut Context<Self>) {
         // Keep the selected/current line in view when the filter goes away.
-        let anchor = self.sel.map(|s| s.1).or_else(|| self.lines_for_rows(self.top, 1).first().copied());
+        let anchor = self.sel.map(|s| s.line_range().1).or_else(|| self.lines_for_rows(self.top, 1).first().copied());
         self.filter = None;
         if let Some(l) = anchor
             && !self.follow
@@ -382,19 +409,30 @@ impl LogView {
     }
 
     fn on_copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((a, b)) = self.sel else {
+        let Some(sel) = self.sel.filter(|s| !s.is_empty()) else {
             cx.propagate();
             return;
         };
-        let (lo, hi) = (a.min(b), a.max(b));
-        let n = (hi - lo + 1).min(COPY_CAP) as usize;
-        let text = if self.is_filtered() {
-            // Copy only the visible (filtered) lines between the ends.
-            let rows: Vec<u64> = (self.row_of_line(lo)..=self.row_of_line(hi)).take(n).collect();
-            let lines = self.lines_for_rows(rows.first().copied().unwrap_or(0), rows.len());
-            lines.iter().filter_map(|l| self.source.read_lines(*l, 1).pop()).map(|s| s.to_string()).collect::<Vec<_>>().join("\r\n")
+        let (lo, hi) = sel.line_range();
+        // Lines in the range that are shown (all of them unless filtered).
+        let lines: Vec<u64> = if self.is_filtered() {
+            let (a, b) = (self.row_of_line(lo), self.row_of_line(hi));
+            self.lines_for_rows(a, ((b - a + 1).min(COPY_CAP)) as usize).into_iter().filter(|l| *l >= lo && *l <= hi).collect()
         } else {
-            self.source.read_lines(lo, n).iter().map(|s| s.as_ref()).collect::<Vec<_>>().join("\r\n")
+            (lo..=hi.min(lo + COPY_CAP - 1)).collect()
+        };
+        let text = match sel {
+            // Whole lines keep their original text (tabs included).
+            Selection::Lines { .. } => match (lines.first(), self.is_filtered()) {
+                (Some(&first), false) => self.source.read_lines(first, lines.len()).iter().map(|s| s.as_ref()).collect::<Vec<_>>().join("\r\n"),
+                _ => lines.iter().filter_map(|l| self.source.read_lines(*l, 1).pop()).map(|s| s.to_string()).collect::<Vec<_>>().join("\r\n"),
+            },
+            // Text selections use the displayed columns (tabs expanded).
+            Selection::Text { .. } => {
+                let tab = cx.global::<UiConfig>().settings.tab_width as usize;
+                let shown: Vec<(u64, String)> = lines.iter().filter_map(|l| self.source.read_lines(*l, 1).pop().map(|t| (*l, highlight::expand(&t, tab).into_owned()))).collect();
+                copy_text(&sel, shown.iter().map(|(n, t)| (*n, t.as_str())))
+            }
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
@@ -407,7 +445,7 @@ impl LogView {
         }
         let first = self.lines_for_rows(0, 1)[0];
         let last = self.lines_for_rows(rows - 1, 1)[0];
-        self.sel = Some((first, last));
+        self.sel = Some(Selection::Lines { anchor: first, head: last });
         cx.notify();
     }
 
@@ -445,7 +483,7 @@ impl LogView {
             let d = snap.dropped_lines - self.last_dropped;
             self.last_dropped = snap.dropped_lines;
             self.top = self.top.saturating_sub(d);
-            self.sel = self.sel.and_then(|(a, b)| (a >= d && b >= d).then(|| (a - d, b - d)));
+            self.sel = self.sel.and_then(|s| s.shifted(d));
             self.clear_from = self.clear_from.map(|c| c.saturating_sub(d));
             if let Some(f) = &mut self.find {
                 f.current = f.current.and_then(|c| c.checked_sub(d));
@@ -455,14 +493,92 @@ impl LogView {
 }
 
 impl LogView {
-    /// Source line under a window y coordinate (no-wrap layout).
-    fn line_at(&self, y: Pixels, rh: f32) -> Option<u64> {
-        let top = self.lines_bounds.get().origin.y;
-        let row = (f32::from(y - top) / rh).floor();
-        if row < 0.0 {
-            return None;
+    /// Source line and column under a window point (no-wrap layout), and
+    /// whether the point is over the line-number gutter.
+    fn pos_at(&self, p: Point<Pixels>) -> Option<(Pos, bool)> {
+        let b = self.lines_bounds.get();
+        let row = (f32::from(p.y - b.origin.y) / self.last_rh).floor().clamp(0.0, self.rendered_lines.len().saturating_sub(1) as f32);
+        let line = self.rendered_lines.get(row as usize).copied().flatten()?;
+        let x = f32::from(p.x - b.origin.x);
+        let in_gutter = x < self.last_gutter_w;
+        let col = ((x - self.last_gutter_w + self.scroll_x) / self.last_cw).round().max(0.0) as usize;
+        Some((Pos { line, col }, in_gutter))
+    }
+
+    fn line_text(&self, line: u64, cx: &App) -> String {
+        let tab = cx.global::<UiConfig>().settings.tab_width as usize;
+        self.source.read_lines(line, 1).pop().map(|t| highlight::expand(&t, tab).into_owned()).unwrap_or_default()
+    }
+
+    pub fn wrap(&self, cx: &App) -> bool {
+        self.wrap_override.unwrap_or(cx.global::<UiConfig>().settings.wrap_lines)
+    }
+
+    pub fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
+        let now = self.wrap(cx);
+        self.wrap_override = Some(!now);
+        self.scroll_x = 0.0;
+        cx.emit(LogViewEvent::PrefsChanged { wrap: self.wrap_override, zoom: self.zoom });
+        cx.notify();
+    }
+
+    pub fn set_zoom(&mut self, z: f32, cx: &mut Context<Self>) {
+        let z = ((z * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX);
+        if (z - self.zoom).abs() > f32::EPSILON {
+            self.zoom = z;
+            cx.emit(LogViewEvent::PrefsChanged { wrap: self.wrap_override, zoom: self.zoom });
+            cx.notify();
         }
-        self.rendered_lines.get(row as usize).copied().flatten()
+    }
+
+    fn mouse_down_text(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        cx.emit(LogViewEvent::Activated);
+        let Some((pos, gutter)) = self.pos_at(ev.position) else { return };
+        let rect = ev.modifiers.alt;
+        self.sel = Some(match (self.sel, ev.modifiers.shift) {
+            // Shift+click extends whatever is selected.
+            (Some(Selection::Lines { anchor, .. }), true) => Selection::Lines { anchor, head: pos.line },
+            (Some(Selection::Text { anchor, rect, .. }), true) => Selection::Text { anchor, head: pos, rect },
+            _ if gutter || ev.click_count >= 3 => Selection::Lines { anchor: pos.line, head: pos.line },
+            _ if ev.click_count == 2 => {
+                let (a, b) = word_at(&self.line_text(pos.line, cx), pos.col);
+                Selection::Text { anchor: Pos { line: pos.line, col: a }, head: Pos { line: pos.line, col: b }, rect: false }
+            }
+            _ => Selection::Text { anchor: pos, head: pos, rect },
+        });
+        self.selecting = ev.click_count < 2 || gutter;
+        cx.notify();
+    }
+
+    fn mouse_move_text(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        // Dragging past the top or bottom edge scrolls.
+        let b = self.lines_bounds.get();
+        if ev.position.y < b.origin.y {
+            self.scroll_rows(-1, cx);
+        } else if ev.position.y > b.origin.y + b.size.height {
+            self.scroll_rows(1, cx);
+        }
+        let Some((pos, _)) = self.pos_at(ev.position) else { return };
+        let new = match self.sel {
+            Some(Selection::Lines { anchor, .. }) => Some(Selection::Lines { anchor, head: pos.line }),
+            Some(Selection::Text { anchor, rect, .. }) => Some(Selection::Text { anchor, head: pos, rect }),
+            None => None,
+        };
+        if new != self.sel {
+            self.sel = new;
+            cx.notify();
+        }
+    }
+
+    fn mouse_up_text(&mut self) {
+        self.selecting = false;
+        if self.sel.is_some_and(|s| s.is_empty()) {
+            self.sel = None; // a plain click clears the selection
+        }
     }
 }
 
@@ -480,11 +596,16 @@ impl Render for LogView {
         self.sync_with_source(&snap);
         let cfg = cx.global::<UiConfig>();
         let s = &cfg.settings;
-        let rh = cfg.row_height();
-        let cw = cfg.char_width();
+        let font_size = (s.font_size * self.zoom).max(4.0);
+        let rh = (font_size * s.line_height).round().max(6.0);
         let mono = cfg.mono_family.clone();
-        let font_size = s.font_size;
-        let wrap = s.wrap_lines;
+        let wrap = self.wrap_override.unwrap_or(s.wrap_lines);
+        // Real advance of the monospace font, for columns and selection.
+        let cw = {
+            let ts = window.text_system();
+            let id = ts.resolve_font(&font(mono.clone()));
+            ts.advance(id, px(font_size), 'm').map(|sz| f32::from(sz.width)).unwrap_or(font_size * 0.6).max(1.0)
+        };
         let show_numbers = s.show_line_numbers;
         let tab_width = s.tab_width as usize;
         let rules = cfg.rules.clone();
@@ -498,6 +619,7 @@ impl Render for LogView {
         let lb = self.lines_bounds.get();
         let h = if lb.size.height > px(0.) { f32::from(lb.size.height) } else { f32::from(window.viewport_size().height) * 0.8 };
         let w = f32::from(lb.size.width);
+        let h = if !wrap && self.last_hbar { (h - 10.0).max(rh) } else { h };
         self.visible_rows = ((h / rh).floor() as u64).max(1);
         let rows_total = self.row_count(&snap);
         let max_top = rows_total.saturating_sub(self.visible_rows);
@@ -530,8 +652,18 @@ impl Render for LogView {
         let gutter_w = if show_numbers { digits as f32 * cw + 14.0 } else { 6.0 };
         let find_m = self.find.as_ref().and_then(|f| f.matcher.clone());
         let find_cur = self.find.as_ref().and_then(|f| f.current);
-        let sel = self.sel.map(|(a, b)| (a.min(b), a.max(b)));
+        let sel = self.sel;
+        let sel_lines = sel.map(|s| s.line_range());
+        // Horizontal scroll range from the longest line seen last frame.
+        let text_w = (w - gutter_w - 10.0).max(1.0);
+        let content_w = self.last_max_cols as f32 * cw + 2.0 * cw;
+        let max_scroll_x = if wrap { 0.0 } else { (content_w - text_w).max(0.0) };
+        self.scroll_x = self.scroll_x.clamp(0.0, max_scroll_x);
         let scroll_x = self.scroll_x;
+        self.last_cw = cw;
+        self.last_gutter_w = gutter_w;
+        self.last_rh = rh;
+        self.last_wrap = wrap;
         let weak = cx.entity().downgrade();
         let visible_cols = if w > 0.0 { (((w + scroll_x) / cw).ceil() as usize + 4).max(16) } else { DISPLAY_CAP };
 
@@ -553,7 +685,7 @@ impl Render for LogView {
                 if cut {
                     label = format!("{label} …").into();
                 }
-                let selected = matches!((no, sel), (Some(n), Some((a, b))) if *n >= a && *n <= b);
+                let selected = matches!((no, sel_lines), (Some(n), Some((a, b))) if *n >= a && *n <= b);
                 let line = *no;
                 let row = h_flex()
                     .id(("row", i))
@@ -586,25 +718,25 @@ impl Render for LogView {
                             cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                 this.focus.focus(window, cx);
                                 cx.emit(LogViewEvent::Activated);
-                                if ev.modifiers.shift
-                                    && let Some((a, _)) = this.sel
-                                {
-                                    this.sel = Some((a, n));
-                                } else if ev.click_count >= 2 {
-                                    this.sel = Some((n, n));
-                                } else {
-                                    this.sel = Some((n, n));
-                                }
+                                // Wrapped lines: selection is by whole lines.
+                                let anchor = match this.sel {
+                                    Some(s) if ev.modifiers.shift => s.line_range().0,
+                                    _ => n,
+                                };
+                                this.sel = Some(Selection::Lines { anchor, head: n });
                                 this.selecting = true;
                                 cx.notify();
                             }),
                         )
                         .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                             if this.selecting && ev.pressed_button == Some(MouseButton::Left)
-                                && let Some((a, b)) = this.sel
-                                && b != n
+                                && let Some(s) = this.sel
                             {
-                                this.sel = Some((a, n));
+                                let anchor = match s {
+                                    Selection::Lines { anchor, .. } => anchor,
+                                    Selection::Text { anchor, .. } => anchor.line,
+                                };
+                                this.sel = Some(Selection::Lines { anchor, head: n });
                                 cx.notify();
                             }
                         }))
@@ -620,6 +752,7 @@ impl Render for LogView {
             let mut gutter = String::with_capacity(texts.len() * 8);
             let mut hl: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
             let mut overlays: Vec<AnyElement> = Vec::new();
+            let mut max_cols = 0usize;
             for (i, (no, text)) in line_nos.iter().zip(texts.iter()).enumerate() {
                 if i > 0 {
                     content.push('\n');
@@ -627,6 +760,8 @@ impl Render for LogView {
                 }
                 let base = content.len();
                 let shown = highlight::expand(highlight::clip(text, DISPLAY_CAP), tab_width);
+                let full_cols = shown.chars().count();
+                max_cols = max_cols.max(full_cols);
                 // Lay out only the columns that can be on screen.
                 let shown: std::borrow::Cow<'_, str> = match shown {
                     std::borrow::Cow::Borrowed(t) => std::borrow::Cow::Borrowed(highlight::clip_chars(t, visible_cols)),
@@ -665,11 +800,28 @@ impl Render for LogView {
                 if show_numbers && let Some(n) = no {
                     gutter.push_str(&(snap.dropped_lines + n + 1).to_string());
                 }
-                let selected = matches!((no, sel), (Some(n), Some((a, b))) if *n >= a && *n <= b);
-                if selected || is_cur {
-                    overlays.push(div().absolute().left_0().right_0().top(px(i as f32 * rh)).h(px(rh)).bg(if selected { sel_bg } else { cur_line_bg }).into_any_element());
+                if is_cur {
+                    overlays.push(div().absolute().left_0().right_0().top(px(i as f32 * rh)).h(px(rh)).bg(cur_line_bg).into_any_element());
+                }
+                if let (Some(n), Some(sel)) = (no, sel)
+                    && let Some((a, b)) = sel.cols_on(*n)
+                {
+                    let y = px(i as f32 * rh);
+                    if matches!(sel, Selection::Lines { .. }) {
+                        overlays.push(div().absolute().left_0().right_0().top(y).h(px(rh)).bg(sel_bg).into_any_element());
+                    } else {
+                        // Columns to the end of the line include one cell for the line break.
+                        let b = if b == usize::MAX { full_cols + 1 } else { b };
+                        let x0 = gutter_w + a as f32 * cw - scroll_x;
+                        let x1 = gutter_w + b as f32 * cw - scroll_x;
+                        let (x0, x1) = (x0.max(gutter_w), x1.max(gutter_w));
+                        if x1 > x0 {
+                            overlays.push(div().absolute().top(y).h(px(rh)).left(px(x0)).w(px(x1 - x0)).bg(sel_bg).into_any_element());
+                        }
+                    }
                 }
             }
+            self.last_max_cols = max_cols;
             div()
                 .relative()
                 .size_full()
@@ -697,6 +849,13 @@ impl Render for LogView {
         let thumb_h = if rows_total == 0 { track_h } else { (track_h * self.visible_rows as f32 / rows_total as f32).clamp(24.0_f32.min(track_h), track_h) };
         let thumb_y = if max_top == 0 { 0.0 } else { (track_h - thumb_h) * (self.top as f32 / max_top as f32) };
         let show_bar = rows_total > self.visible_rows;
+        let show_hbar = max_scroll_x > 0.0;
+        if show_hbar != self.last_hbar {
+            self.last_hbar = show_hbar;
+            window.refresh(); // the row count changes with the bar (rare)
+        }
+        let hthumb_w = if show_hbar { (text_w * text_w / content_w).clamp(24.0_f32.min(text_w), text_w) } else { text_w };
+        let hthumb_x = if show_hbar { gutter_w + (text_w - hthumb_w) * (scroll_x / max_scroll_x) } else { gutter_w };
         let my_id = cx.entity_id();
         let thumb_color = theme.scrollbar_thumb;
 
@@ -760,6 +919,31 @@ impl Render for LogView {
                     ),
                 )
             })
+            .when(show_hbar, |d| {
+                d.child(
+                    div().absolute().left_0().right(px(10.)).bottom_0().h(px(10.)).child(
+                        div()
+                            .id("hthumb")
+                            .absolute()
+                            .bottom(px(1.))
+                            .left(px(hthumb_x))
+                            .h(px(7.))
+                            .w(px(hthumb_w))
+                            .rounded(px(4.))
+                            .bg(thumb_color)
+                            .on_drag(HThumbDrag(my_id), |_, _, _, cx| cx.new(|_| EmptyDrag)),
+                    ),
+                )
+            })
+            .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<HThumbDrag>, _, cx| {
+                if ev.drag(cx).0 != my_id {
+                    return;
+                }
+                let x = f32::from(ev.event.position.x - ev.bounds.origin.x) - gutter_w;
+                let frac = ((x - hthumb_w / 2.0) / (text_w - hthumb_w).max(1.0)).clamp(0.0, 1.0);
+                this.scroll_x = frac * max_scroll_x;
+                cx.notify();
+            }))
             .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<ThumbDrag>, _, cx| {
                 if ev.drag(cx).0 != my_id {
                     return;
@@ -776,6 +960,13 @@ impl Render for LogView {
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let d = ev.delta.pixel_delta(px(rh));
                 let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+                if ev.modifiers.control {
+                    if dy != 0.0 {
+                        let z = this.zoom + if dy > 0.0 { 0.1 } else { -0.1 };
+                        this.set_zoom(z, cx);
+                    }
+                    return;
+                }
                 if ev.modifiers.shift || dx.abs() > dy.abs() {
                     let amount = if ev.modifiers.shift && dx == 0.0 { -dy } else { -dx };
                     this.scroll_x = (this.scroll_x + amount).max(0.0);
@@ -790,31 +981,13 @@ impl Render for LogView {
                 }
             }))
             .when(!wrap, |d| {
-                d.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                        this.focus.focus(window, cx);
-                        cx.emit(LogViewEvent::Activated);
-                        let Some(n) = this.line_at(ev.position.y, rh) else { return };
-                        match this.sel {
-                            Some((a, _)) if ev.modifiers.shift => this.sel = Some((a, n)),
-                            _ => this.sel = Some((n, n)),
-                        }
-                        this.selecting = true;
+                d.on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.mouse_down_text(ev, window, cx)))
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.mouse_move_text(ev, cx)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.mouse_up_text();
                         cx.notify();
-                    }),
-                )
-                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                    if !this.selecting || ev.pressed_button != Some(MouseButton::Left) {
-                        return;
-                    }
-                    if let (Some(n), Some((a, b))) = (this.line_at(ev.position.y, rh), this.sel)
-                        && b != n
-                    {
-                        this.sel = Some((a, n));
-                        cx.notify();
-                    }
-                }))
+                    }))
+                    .cursor_text()
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
@@ -822,8 +995,14 @@ impl Render for LogView {
                 let focus = self.focus.clone();
                 move |menu, _, _| {
                     menu.action_context(focus.clone())
-                        .menu("Copy selected lines", Box::new(CopySelection))
+                        .menu("Copy", Box::new(CopySelection))
                         .menu("Select all", Box::new(SelectAll))
+                        .separator()
+                        .menu("Wrap long lines (this pane)", Box::new(ToggleWrap))
+                        .menu("Zoom in", Box::new(ZoomIn))
+                        .menu("Zoom out", Box::new(ZoomOut))
+                        .menu("Reset zoom", Box::new(ZoomReset))
+                        .menu("Scroll to line start", Box::new(ScrollLineStart))
                         .separator()
                         .menu("Find…", Box::new(Find))
                         .menu("Filter…", Box::new(ToggleFilter))
@@ -859,6 +1038,14 @@ impl Render for LogView {
             .on_action(cx.listener(|this, _: &LineUp, _, cx| this.scroll_rows(-1, cx)))
             .on_action(cx.listener(|this, _: &LineDown, _, cx| this.scroll_rows(1, cx)))
             .on_action(cx.listener(|this, _: &ClearView, _, cx| this.clear_view(cx)))
+            .on_action(cx.listener(|this, _: &ToggleWrap, _, cx| this.toggle_wrap(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.set_zoom(this.zoom + 0.1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.set_zoom(this.zoom - 0.1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.set_zoom(1.0, cx)))
+            .on_action(cx.listener(|this, _: &ScrollLineStart, _, cx| {
+                this.scroll_x = 0.0;
+                cx.notify();
+            }))
             .when_some(indexing_banner, |d, t| d.child(div().px_2().py_0p5().text_xs().text_color(muted).bg(theme.muted).child(t)))
             .when_some(self.find.as_ref(), |d, f| d.child(self.render_find_bar(f, cx)))
             .when_some(self.filter.as_ref(), |d, f| d.child(self.render_filter_bar(f, &snap, cx)))

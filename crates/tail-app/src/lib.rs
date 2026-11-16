@@ -6,6 +6,7 @@
 pub mod credentials;
 pub mod layout;
 pub mod paths;
+pub mod profiles;
 pub mod remote;
 pub mod session;
 pub mod settings;
@@ -15,3 +16,14 @@ pub use layout::{Axis, DropZone, LayoutNode, PaneId, SavedLayout};
 pub use remote::{AuthMethod, HostProfile, Snippet};
 pub use session::{Session, SessionId, SourceSpec, Workspace};
 pub use settings::{HighlightRule, InitialLoad, Settings, TabPosition};
+
+/// Tests that change `TAILPANE_HOME` run one at a time.
+#[cfg(test)]
+pub(crate) fn with_test_home(f: impl FnOnce(&std::path::Path)) {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    // SAFETY: serialized by LOCK.
+    unsafe { std::env::set_var("TAILPANE_HOME", dir.path()) };
+    f(dir.path());
+}

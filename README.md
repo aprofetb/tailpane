@@ -14,13 +14,30 @@ A fast log tail viewer for Windows 11.
   command snippets with `{placeholders}`, host-key check, automatic reconnect.
 - Local command tabs (output of any command, e.g. `kubectl logs -f`).
 - Light and dark themes, follow-system, and extra themes as JSON files.
-- Find, include/exclude filter, highlight rules, line selection and copy, go to line, clear view.
+- Find, include/exclude filter, highlight rules, go to line, clear view.
+- Text selection like an editor: drag selects characters, Alt+drag a rectangle, the line-number
+  gutter selects whole lines, double-click a word, triple-click a line.
+- Per pane: wrap long lines, text zoom (+/-), horizontal scrollbar, and a menu to open a file, a
+  remote log or a command directly into that pane (or show another tab there).
+- Profiles (e.g. Test and Prod), each with its own tabs, grid and settings, running side by side.
 
 ## Run
 
 `target\release\tailpane.exe` — a single file, nothing to install. Open files with Ctrl+O, by dropping
-them on the window, or with `tailpane.exe file1.log file2.log` ("Open with" works: a second launch
-hands its files to the running window).
+them on the window, from an empty pane's buttons, or with `tailpane.exe file1.log file2.log`.
+
+## Profiles
+
+A profile has its own tabs, grid and settings; SSH hosts, trusted host keys, saved layouts and themes
+are shared. Data from before profiles existed is the `Default` profile.
+
+- Starting Tailpane with no window open opens the last used profile, or the one chosen in
+  Settings › Behaviour › Startup profile.
+- Starting it while a window is open shows a picker: choose a profile (an open one is brought to the
+  front) or create a new empty one. "+" menu › Open another profile… does the same.
+- `tailpane.exe --profile Prod [files…]` opens that profile directly (creating it if needed); if it is
+  already open, the files are handed to that window.
+- The title bar shows the profile name (except for Default).
 
 ## Keyboard
 
@@ -36,10 +53,16 @@ hands its files to the running window).
 | Ctrl+Shift+F or Ctrl+L | Filter (show / hide lines) |
 | End, Home, PgUp/PgDn, Up/Down | Follow end, top, page, line |
 | Ctrl+G | Go to line |
-| Ctrl+C, Ctrl+A | Copy selected lines, select all |
+| Ctrl+C, Ctrl+A | Copy selection, select all |
+| Alt+Z | Wrap long lines in this pane |
+| Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+wheel | Zoom this pane in / out / reset |
+| Shift+Home | Scroll back to the first column |
 | Ctrl+K Ctrl+K | Clear view (show only lines that arrive from now on) |
 
-Mouse: click a line to select, Shift+click or drag to extend, right-click for a menu. Middle-click a tab
+Mouse: drag to select text (Alt+drag for a rectangle), click or drag on the line numbers to select
+whole lines, Shift+click to extend, double-click for a word, triple-click for a line. Text selections
+copy the displayed text (tabs as spaces); whole-line selections copy the original lines. In wrapped
+panes selection is by whole lines. Right-click for a menu. Middle-click a tab
 to close it, right-click a tab for rename, encoding, reconnect, copy path, reveal in Explorer, etc.
 Scrolling up pauses following; scrolling back to the end resumes it.
 
@@ -86,8 +109,9 @@ Everything lives in `%APPDATA%\Tailpane` (override with the `TAILPANE_HOME` envi
 
 | File | Contents |
 |---|---|
-| `settings.json` | Settings |
-| `workspace.json` | Open tabs, grid and active tab, restored on start |
+| `app.json` | Last used and startup profile |
+| `profiles\<name>\settings.json` | Settings of that profile |
+| `profiles\<name>\workspace.json` | Open tabs (with per-tab wrap and zoom), grid and active tab |
 | `layouts\*.json` | Saved layouts (arrangement plus the tabs in it) |
 | `hosts.json` | SSH host profiles and snippets (no secrets) |
 | `known_hosts` | Trusted SSH host keys |
@@ -129,6 +153,9 @@ scripts/cargo-retry.sh test -p tail-core -p tail-app -p tail-ssh -p tailpane
 | `crates/tail-ssh` | SSH command streams (russh): auth, known-hosts, keepalive, reconnect; `examples/test_server.rs` is a local test server |
 | `crates/tailpane` | The GPUI desktop app |
 | `crates/tail-bench` | Workload generator and engine benchmarks |
+
+The icon is drawn by `scripts/make_icon.py` (Pillow) into `crates/tailpane/assets/` and embedded by
+`crates/tailpane/build.rs` (`tailpane.rc`).
 
 Measurement scripts: `scripts/acceptance.ps1` (S1–S4, S7), `scripts/tail-cpu.ps1`,
 `scripts/measure.ps1`. Results: `docs/acceptance-results.md`. Set `TAILPANE_TRACE=1` to log startup

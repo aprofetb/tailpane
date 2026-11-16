@@ -1,61 +1,99 @@
-//! Single instance: a second launch passes its file arguments to the first
-//! one (through small files in an inbox folder plus a named event) and exits.
+//! One process per profile. A launch for a profile that is already running
+//! hands its file arguments to that process (small files in the profile's
+//! inbox folder plus a named event) and exits.
 
 use std::path::{Path, PathBuf};
 
-pub enum Instance {
-    Primary(flume::Receiver<Vec<PathBuf>>),
-    Secondary,
+use tail_app::paths;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn inbox() -> PathBuf {
-    tail_app::paths::config_dir().join("inbox")
-}
-
-fn names() -> (Vec<u16>, Vec<u16>) {
+/// Kernel object names for a profile (per Windows user session).
+fn names(profile: &str) -> (Vec<u16>, Vec<u16>) {
     let user = std::env::var("USERNAME").unwrap_or_default();
-    let w = |s: String| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    (w(format!("Local\\Tailpane-instance-{user}")), w(format!("Local\\Tailpane-open-{user}")))
+    let p = tail_app::store::safe_file_stem(profile).to_lowercase().replace(' ', "_");
+    (wide(&format!("Local\\Tailpane-{user}-{p}-instance")), wide(&format!("Local\\Tailpane-{user}-{p}-open")))
 }
 
-#[cfg(windows)]
-pub fn acquire(paths: &[PathBuf]) -> Instance {
-    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject};
+fn inbox_of(profile: &str) -> PathBuf {
+    paths::profile_dir(profile).join("inbox")
+}
 
-    let (mutex_name, event_name) = names();
+/// Is a process running this profile?
+#[cfg(windows)]
+pub fn is_running(profile: &str) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let (m, _) = names(profile);
+    let h = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, m.as_ptr()) };
+    if h.is_null() {
+        return false;
+    }
+    unsafe { CloseHandle(h) };
+    true
+}
+
+#[cfg(not(windows))]
+pub fn is_running(_: &str) -> bool {
+    false
+}
+
+pub fn any_running() -> bool {
+    tail_app::profiles::list().iter().any(|p| is_running(p))
+}
+
+/// Gives `paths` to the running process of `profile` and brings it forward.
+#[cfg(windows)]
+pub fn hand_off(profile: &str, paths_to_open: &[PathBuf]) -> bool {
+    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    if write_request(&inbox_of(profile), paths_to_open).is_err() {
+        return false;
+    }
+    let (_, e) = names(profile);
+    let ev = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, e.as_ptr()) };
+    if ev.is_null() {
+        return false;
+    }
+    unsafe { SetEvent(ev) };
+    true
+}
+
+#[cfg(not(windows))]
+pub fn hand_off(_: &str, _: &[PathBuf]) -> bool {
+    false
+}
+
+/// Claims `profile` for this process. Returns the channel on which files
+/// from later launches arrive, or `None` if another process has it.
+#[cfg(windows)]
+pub fn acquire(profile: &str) -> Option<flume::Receiver<Vec<PathBuf>>> {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, INFINITE, WaitForSingleObject};
+    let (m, e) = names(profile);
     let (tx, rx) = flume::unbounded();
     unsafe {
-        let m = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
-        if !m.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
-            // Another instance owns the window.
-            if write_request(paths).is_ok() {
-                let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
-                if !ev.is_null() {
-                    SetEvent(ev);
-                    return Instance::Secondary;
-                }
-            }
-            // Could not reach it: fall through and run on our own.
+        let mutex = CreateMutexW(std::ptr::null(), 0, m.as_ptr());
+        if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
+            return None;
         }
-        // Keep the mutex handle for the life of the process (never closed).
-        let ev = CreateEventW(std::ptr::null(), 0, 0, event_name.as_ptr());
+        // The mutex handle stays open for the life of the process.
+        let inbox = inbox_of(profile);
+        // Requests left over from a crashed run are stale.
+        if let Ok(rd) = std::fs::read_dir(&inbox) {
+            for f in rd.flatten() {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        let ev = CreateEventW(std::ptr::null(), 0, 0, e.as_ptr());
         if !ev.is_null() {
             let ev = ev as usize;
-            // Requests left over from a crashed run are stale.
-            if let Ok(rd) = std::fs::read_dir(inbox()) {
-                for e in rd.flatten() {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
             std::thread::Builder::new()
                 .name("tail-instance".into())
                 .spawn(move || {
-                    loop {
-                        if WaitForSingleObject(ev as _, INFINITE) != WAIT_OBJECT_0 {
-                            break;
-                        }
-                        if drain(&tx).is_err() {
+                    while WaitForSingleObject(ev as _, INFINITE) == WAIT_OBJECT_0 {
+                        if drain(&inbox, &tx).is_err() {
                             break;
                         }
                     }
@@ -63,19 +101,26 @@ pub fn acquire(paths: &[PathBuf]) -> Instance {
                 .ok();
         }
     }
-    Instance::Primary(rx)
+    Some(rx)
 }
 
 #[cfg(not(windows))]
-pub fn acquire(_: &[PathBuf]) -> Instance {
+pub fn acquire(_: &str) -> Option<flume::Receiver<Vec<PathBuf>>> {
     let (_tx, rx) = flume::unbounded();
-    Instance::Primary(rx)
+    Some(rx)
 }
 
-fn write_request(paths: &[PathBuf]) -> std::io::Result<()> {
-    let dir = inbox();
-    std::fs::create_dir_all(&dir)?;
-    let abs: Vec<String> = paths.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()).display().to_string()).collect();
+/// Starts another Tailpane process; since this one is running, it asks
+/// which profile to open.
+pub fn launch_another() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).spawn();
+    }
+}
+
+fn write_request(dir: &Path, paths_to_open: &[PathBuf]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let abs: Vec<String> = paths_to_open.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()).display().to_string()).collect();
     let name = format!("{}.txt", tail_app::session::new_id());
     let tmp = dir.join(format!("{name}.tmp"));
     std::fs::write(&tmp, abs.join("\n"))?;
@@ -83,19 +128,32 @@ fn write_request(paths: &[PathBuf]) -> std::io::Result<()> {
 }
 
 /// Sends all pending requests (an empty request just activates the window).
-fn drain(tx: &flume::Sender<Vec<PathBuf>>) -> Result<(), ()> {
-    let dir = inbox();
-    let Ok(rd) = std::fs::read_dir(&dir) else { return Ok(()) };
+fn drain(dir: &Path, tx: &flume::Sender<Vec<PathBuf>>) -> Result<(), ()> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Ok(()) };
     let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "txt")).collect();
     files.sort();
     for f in files {
-        let paths = read_request(&f);
+        let list: Vec<PathBuf> = std::fs::read_to_string(&f).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect();
         let _ = std::fs::remove_file(&f);
-        tx.send(paths).map_err(|_| ())?;
+        tx.send(list).map_err(|_| ())?;
     }
     Ok(())
 }
 
-fn read_request(f: &Path) -> Vec<PathBuf> {
-    std::fs::read_to_string(f).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect()
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn profile_lock_and_hand_off() {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: the only test in this binary that sets TAILPANE_HOME.
+        unsafe { std::env::set_var("TAILPANE_HOME", dir.path()) };
+        let name = format!("test-{}", tail_app::session::new_id());
+        assert!(!super::is_running(&name));
+        let rx = super::acquire(&name).expect("first claim succeeds");
+        assert!(super::is_running(&name));
+        assert!(super::acquire(&name).is_none(), "second claim fails");
+        assert!(super::hand_off(&name, &[std::path::PathBuf::from("C:\\x\\a.log")]));
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(got, vec![std::path::PathBuf::from("C:\\x\\a.log")]);
+    }
 }

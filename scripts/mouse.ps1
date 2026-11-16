@@ -10,7 +10,8 @@ param(
     [int] $X, [int] $Y, [int] $X2, [int] $Y2,
     [string] $Button = "left",
     [string] $Keys = "",
-    [int] $Delta = -120
+    [int] $Delta = -120,
+    [switch] $Alt
 )
 Add-Type @"
 using System;
@@ -22,6 +23,7 @@ public static class M {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 }
 "@
 Add-Type -AssemblyName System.Windows.Forms
@@ -40,6 +42,7 @@ switch ($Action) {
     "click" { At $X $Y; Start-Sleep -Milliseconds 50; [M]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 50; [M]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero) }
     "wheel" { At $X $Y; Start-Sleep -Milliseconds 50; [M]::mouse_event(0x0800, 0, 0, $Delta, [UIntPtr]::Zero) }
     "drag" {
+        if ($Alt) { [M]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero) }
         At $X $Y; Start-Sleep -Milliseconds 80
         [M]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero)
         $steps = 25
@@ -49,6 +52,7 @@ switch ($Action) {
         }
         Start-Sleep -Milliseconds 150
         [M]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
+        if ($Alt) { [M]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero) }
     }
     "keys" { [System.Windows.Forms.SendKeys]::SendWait($Keys) }
 }

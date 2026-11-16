@@ -1,0 +1,145 @@
+//! Named profiles: separate settings and workspaces (e.g. "Test", "Prod")
+//! that can run side by side, one process per profile.
+
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT: &str = "Default";
+
+/// App-wide state shared by all profiles (`app.json`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppState {
+    /// Profile used most recently.
+    pub last_profile: Option<String>,
+    /// Profile opened when no instance is running (`None` = last used).
+    pub startup_profile: Option<String>,
+}
+
+impl AppState {
+    pub fn load() -> AppState {
+        crate::store::load_or_default(&crate::paths::app_state_file())
+    }
+    pub fn save(&self) -> anyhow::Result<()> {
+        crate::store::save(&crate::paths::app_state_file(), self)
+    }
+    /// Profile to open when nothing else decides.
+    pub fn initial_profile(&self) -> String {
+        self.startup_profile.clone().or_else(|| self.last_profile.clone()).filter(|p| exists(p)).unwrap_or_else(|| DEFAULT.to_string())
+    }
+}
+
+/// Profile names, `Default` first, then alphabetical.
+pub fn list() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(crate::paths::profiles_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| {
+            // The display name is stored in profile.json; fall back to the folder name.
+            let p = e.path().join("profile.json");
+            let name = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<ProfileInfo>(&b).ok()).map(|i| i.name);
+            name.or_else(|| Some(e.file_name().to_string_lossy().into_owned()))
+        })
+        .collect();
+    v.sort_by_key(|n| (n != DEFAULT, n.to_lowercase()));
+    v.dedup();
+    if !v.iter().any(|n| n == DEFAULT) {
+        v.insert(0, DEFAULT.to_string());
+    }
+    v
+}
+
+pub fn exists(name: &str) -> bool {
+    name == DEFAULT || crate::paths::profile_dir(name).is_dir()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct ProfileInfo {
+    name: String,
+}
+
+/// Checks a new profile name. Returns the trimmed name or a reason.
+pub fn validate_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("Enter a name".into());
+    }
+    if n.chars().count() > 40 {
+        return Err("Use at most 40 characters".into());
+    }
+    if exists(n) || list().iter().any(|x| x.eq_ignore_ascii_case(n)) {
+        return Err(format!("A profile named \"{n}\" already exists"));
+    }
+    Ok(n.to_string())
+}
+
+/// Creates the profile folder. New profiles start with the settings of
+/// `copy_settings_from` (if given) and an empty workspace.
+pub fn create(name: &str, copy_settings_from: Option<&str>) -> anyhow::Result<()> {
+    let dir = crate::paths::profile_dir(name);
+    std::fs::create_dir_all(&dir)?;
+    crate::store::save(&dir.join("profile.json"), &ProfileInfo { name: name.to_string() })?;
+    if let Some(src) = copy_settings_from {
+        let from = crate::paths::profile_dir(src).join("settings.json");
+        if from.exists() {
+            std::fs::copy(from, dir.join("settings.json"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves settings and workspace from the pre-profiles layout (files at the
+/// top of the config folder) into the `Default` profile, once.
+pub fn migrate_legacy() {
+    let root = crate::paths::config_dir();
+    let dir = crate::paths::profile_dir(DEFAULT);
+    if dir.exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = crate::store::save(&dir.join("profile.json"), &ProfileInfo { name: DEFAULT.to_string() });
+    for f in ["settings.json", "workspace.json"] {
+        let old = root.join(f);
+        if old.exists() {
+            let _ = std::fs::rename(&old, dir.join(f));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::with_test_home as with_home;
+
+    #[test]
+    fn legacy_files_move_into_default_and_profiles_are_listed() {
+        with_home(|home| {
+            std::fs::write(home.join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
+            std::fs::write(home.join("workspace.json"), "{}").unwrap();
+            migrate_legacy();
+            assert!(home.join("profiles/Default/settings.json").exists());
+            assert!(!home.join("settings.json").exists());
+            create("Prod", Some(DEFAULT)).unwrap();
+            create("api test", None).unwrap();
+            assert_eq!(list(), vec!["Default", "api test", "Prod"]);
+            let copied = std::fs::read_to_string(home.join("profiles/Prod/settings.json")).unwrap();
+            assert!(copied.contains("dark"), "new profile starts from the copied settings");
+            assert!(validate_name("prod").is_err(), "names are unique ignoring case");
+            assert!(validate_name("  ").is_err());
+            assert_eq!(validate_name(" Staging ").unwrap(), "Staging");
+        });
+    }
+
+    #[test]
+    fn initial_profile_prefers_startup_then_last() {
+        with_home(|_| {
+            create("Prod", None).unwrap();
+            let s = AppState { last_profile: Some("Prod".into()), startup_profile: None };
+            assert_eq!(s.initial_profile(), "Prod");
+            let s = AppState { last_profile: Some("Prod".into()), startup_profile: Some("Gone".into()) };
+            assert_eq!(s.initial_profile(), DEFAULT, "a deleted startup profile falls back");
+        });
+    }
+}

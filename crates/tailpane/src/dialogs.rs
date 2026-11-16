@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tail_app::credentials;
 use tail_app::remote::{AuthMethod, HostProfile, HostsFile, Snippet, render_template};
-use tail_app::{Session, SessionId, SourceSpec};
+use tail_app::{PaneId, Session, SessionId, SourceSpec};
 use tail_ssh::HostKeyStatus;
 
 use crate::app::TailApp;
@@ -33,13 +33,22 @@ fn footer(ok_label: &'static str, on_ok: impl Fn(&mut Window, &mut App) + 'stati
         .child(Button::new("dlg-ok").primary().label(ok_label).on_click(move |_, window, cx| on_ok(window, cx)))
 }
 
+/// Focuses `input` once the dialog that contains it is on screen. A dialog
+/// takes focus for itself when it opens, so focusing earlier has no effect.
+pub fn focus_after_open(input: Entity<InputState>, window: &mut Window) {
+    window.on_next_frame(move |window, _cx| {
+        window.on_next_frame(move |window, cx| input.update(cx, |s, cx| s.focus(window, cx)));
+    });
+}
+
 // ------------------------------------------------------------------ open file
 
-pub fn open_file(window: &mut Window, cx: &mut Context<TailApp>) {
+/// File dialog; the first chosen file opens in `target` if given.
+pub fn open_file(target: Option<PaneId>, window: &mut Window, cx: &mut Context<TailApp>) {
     let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Open log files".into()) });
     cx.spawn_in(window, async move |this, cx| {
         if let Ok(Ok(Some(paths))) = rx.await {
-            let _ = this.update_in(cx, |this, window, cx| this.open_paths(paths, window, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.open_paths(paths, target, window, cx));
         }
     })
     .detach();
@@ -65,7 +74,6 @@ impl TextPrompt {
                 submit(v, window, cx);
             }
         });
-        input.update(cx, |s, cx| s.focus(window, cx));
         TextPrompt { input, hint: hint.map(|h| h.to_string().into()), _sub: sub }
     }
 }
@@ -81,6 +89,7 @@ fn text_prompt<T: 'static>(title: &'static str, ok: &'static str, initial: &str,
     let submit: Submit = Rc::new(on_submit);
     let s2 = submit.clone();
     let form = cx.new(|cx| TextPrompt::new(initial, placeholder, hint, s2, window, cx));
+    let input = form.read(cx).input.clone();
     window.open_dialog(cx, move |d, _, _| {
         let (form2, submit) = (form.clone(), submit.clone());
         d.title(title).w(px(520.)).child(form.clone()).footer(footer(ok, move |window, cx| {
@@ -89,6 +98,7 @@ fn text_prompt<T: 'static>(title: &'static str, ok: &'static str, initial: &str,
             submit(v, window, cx);
         }))
     });
+    focus_after_open(input, window);
 }
 
 pub fn save_layout_as(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailApp>) {
@@ -121,7 +131,7 @@ pub fn go_to_line(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailA
     });
 }
 
-pub fn open_command(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailApp>) {
+pub fn open_command(app: &mut TailApp, target: Option<PaneId>, window: &mut Window, cx: &mut Context<TailApp>) {
     let me = cx.entity().downgrade();
     let _ = app;
     text_prompt(
@@ -136,7 +146,7 @@ pub fn open_command(app: &mut TailApp, window: &mut Window, cx: &mut Context<Tai
             if cmd.trim().is_empty() {
                 return;
             }
-            let _ = me.update(cx, |this, cx| this.add_session(Session::new(SourceSpec::Command { command_line: cmd }), window, cx));
+            let _ = me.update(cx, |this, cx| this.add_session(Session::new(SourceSpec::Command { command_line: cmd }), target, window, cx));
         },
     );
 }
@@ -243,6 +253,7 @@ pub fn host_key_prompt(req: HostKeyRequest, window: &mut Window, cx: &mut Contex
 
 struct RemoteForm {
     app: WeakEntity<TailApp>,
+    target: Option<PaneId>,
     hosts: HostsFile,
     host_ix: Option<usize>,
     snippet_ix: usize,
@@ -254,11 +265,11 @@ struct RemoteForm {
 }
 
 impl RemoteForm {
-    fn new(app: WeakEntity<TailApp>, hosts: HostsFile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(app: WeakEntity<TailApp>, target: Option<PaneId>, hosts: HostsFile, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let first = hosts.snippets.first().map(|s| s.template.clone()).unwrap_or_default();
         let template = cx.new(|cx| InputState::new(window, cx).default_value(first).placeholder("Command with {placeholders}"));
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Tab title (optional)"));
-        let mut f = RemoteForm { app, host_ix: (!hosts.hosts.is_empty()).then_some(0), hosts, snippet_ix: 0, template: template.clone(), params: vec![], title, remembered: HashMap::new(), _subs: vec![] };
+        let mut f = RemoteForm { app, target, host_ix: (!hosts.hosts.is_empty()).then_some(0), hosts, snippet_ix: 0, template: template.clone(), params: vec![], title, remembered: HashMap::new(), _subs: vec![] };
         let sub = cx.subscribe_in(&template, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.rebuild_params(window, cx);
@@ -333,7 +344,8 @@ impl RemoteForm {
         let mut s = Session::new(SourceSpec::Ssh { host_id, snippet_name, template, params });
         s.title = (!title.trim().is_empty()).then_some(title);
         window.close_dialog(cx);
-        let _ = self.app.update(cx, |this, cx| this.add_session(s, window, cx));
+        let target = self.target;
+        let _ = self.app.update(cx, |this, cx| this.add_session(s, target, window, cx));
     }
 }
 
@@ -388,18 +400,21 @@ impl Render for RemoteForm {
     }
 }
 
-pub fn open_remote(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailApp>) {
+pub fn open_remote(app: &mut TailApp, target: Option<PaneId>, window: &mut Window, cx: &mut Context<TailApp>) {
     let hosts = app.hosts().clone();
     if hosts.hosts.is_empty() {
         manage_hosts(app, window, cx);
         return;
     }
     let me = cx.entity().downgrade();
-    let form = cx.new(|cx| RemoteForm::new(me, hosts, window, cx));
+    let form = cx.new(|cx| RemoteForm::new(me, target, hosts, window, cx));
+    // Focus the first placeholder field (usually {path}).
+    let first_input = form.read(cx).params.first().map(|p| p.1.clone()).unwrap_or_else(|| form.read(cx).template.clone());
     window.open_dialog(cx, move |d, _, _| {
         let f = form.clone();
         d.title("Open remote log (SSH)").w(px(720.)).child(form.clone()).footer(footer("Open", move |window, cx| f.update(cx, |f, cx| f.submit(window, cx))))
     });
+    focus_after_open(first_input, window);
 }
 
 // ------------------------------------------------------------------ hosts
@@ -594,6 +609,7 @@ impl Render for HostsForm {
 pub fn manage_hosts(app: &mut TailApp, window: &mut Window, cx: &mut Context<TailApp>) {
     let me = cx.entity().downgrade();
     let form = cx.new(|cx| HostsForm::new(me.clone(), app.hosts().clone(), window, cx));
+    let first = form.read(cx).name.clone();
     window.open_dialog(cx, move |d, _, _| {
         let me = me.clone();
         d.title("SSH hosts").w(px(760.)).child(form.clone()).footer(
@@ -609,13 +625,14 @@ pub fn manage_hosts(app: &mut TailApp, window: &mut Window, cx: &mut Context<Tai
                             window.close_dialog(cx);
                             let _ = me.update(cx, |this, cx| {
                                 if !this.hosts().hosts.is_empty() {
-                                    open_remote(this, window, cx)
+                                    open_remote(this, None, window, cx)
                                 }
                             });
                         })),
                 ),
         )
     });
+    focus_after_open(first, window);
 }
 
 #[allow(dead_code)]

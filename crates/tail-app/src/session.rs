@@ -52,6 +52,16 @@ pub struct Session {
     /// Last filter text, restored with the session.
     #[serde(default)]
     pub filter: Option<String>,
+    /// Wrap long lines in this tab (`None` = the setting).
+    #[serde(default)]
+    pub wrap: Option<bool>,
+    /// Text zoom of this tab (1.0 = the font size setting).
+    #[serde(default = "one")]
+    pub zoom: f32,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 fn yes() -> bool {
@@ -60,7 +70,7 @@ fn yes() -> bool {
 
 impl Session {
     pub fn new(spec: SourceSpec) -> Session {
-        Session { id: new_id(), spec, title: None, encoding: None, follow: true, filter: None }
+        Session { id: new_id(), spec, title: None, encoding: None, follow: true, filter: None, wrap: None, zoom: 1.0 }
     }
 
     /// Tab title: the custom title, the file name, or the snippet/command.
@@ -189,9 +199,10 @@ mod tests {
 
     #[test]
     fn saved_layout_round_trip_keeps_panes_and_sessions() {
-        let dir = tempfile::tempdir().unwrap();
-        // SAFETY: tests in this module are the only ones touching TAILPANE_HOME.
-        unsafe { std::env::set_var("TAILPANE_HOME", dir.path()) };
+        crate::with_test_home(|_| saved_layout_round_trip_body());
+    }
+
+    fn saved_layout_round_trip_body() {
         let mut w = Workspace::default();
         let a = w.add(Session::new(SourceSpec::File { path: "C:\\logs\\a.log".into() }));
         let b = w.add(Session::new(SourceSpec::Ssh { host_id: "h1".into(), snippet_name: Some("tail".into()), template: "tail -F {path}".into(), params: [("path".to_string(), "/var/log/x".to_string())].into() }));

@@ -8,6 +8,8 @@ mod highlight;
 mod instance;
 mod live;
 mod logview;
+mod picker;
+mod selection;
 mod settings_view;
 mod theme;
 
@@ -16,6 +18,7 @@ use std::path::PathBuf;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use tail_app::Settings;
+use tail_app::profiles::{self, AppState};
 
 use crate::app::TailApp;
 use crate::live::UiConfig;
@@ -38,6 +41,24 @@ pub static RENDERS_VIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 pub static RENDER_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static VIEW_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// `tailpane.exe [--profile NAME] [files...]`
+fn parse_args() -> (Option<String>, Vec<PathBuf>) {
+    let mut profile = None;
+    let mut files = Vec::new();
+    let mut args = std::env::args_os().skip(1);
+    while let Some(a) = args.next() {
+        let s = a.to_string_lossy();
+        if s == "--profile" || s == "-p" {
+            profile = args.next().map(|v| v.to_string_lossy().trim().to_string()).filter(|v| !v.is_empty());
+        } else if let Some(v) = s.strip_prefix("--profile=") {
+            profile = Some(v.trim().to_string()).filter(|v| !v.is_empty());
+        } else if !s.starts_with("--") {
+            files.push(PathBuf::from(a));
+        }
+    }
+    (profile, files)
+}
+
 fn main() {
     trace("main");
     if std::env::var_os("TAILPANE_TRACE").is_some() {
@@ -47,51 +68,88 @@ fn main() {
             trace(&format!("renders in 5 s: root {} views {} root-render-us {} view-render-us {}", RENDERS_ROOT.swap(0, Relaxed), RENDERS_VIEW.swap(0, Relaxed), RENDER_US.swap(0, Relaxed), VIEW_US.swap(0, Relaxed)));
         });
     }
-    let paths: Vec<PathBuf> = std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("--")).map(PathBuf::from).collect();
+    let (profile_arg, paths) = parse_args();
+    profiles::migrate_legacy();
 
-    // A second launch (e.g. "Open with") hands its files to the running window.
-    let open_rx = match instance::acquire(&paths) {
-        instance::Instance::Secondary => return,
-        instance::Instance::Primary(rx) => rx,
+    // Which profile? An explicit --profile wins. With nothing running, open
+    // the startup (or last used) profile. Otherwise ask (picker window).
+    let choice: Option<String> = match profile_arg {
+        Some(p) => Some(p),
+        None if instance::any_running() => None,
+        None => Some(AppState::load().initial_profile()),
     };
+    // That profile is already open: give it the files and stop here.
+    if let Some(p) = &choice
+        && instance::is_running(p)
+        && instance::hand_off(p, &paths)
+    {
+        return;
+    }
 
     trace("instance checked");
-    let application = gpui_kit::application();
+    let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     trace("platform created");
-    let application = application.with_assets(gpui_kit::assets::Assets);
-    trace("assets");
     application.run(move |cx: &mut App| {
         trace("app run");
         cx.set_app_identity("Tailpane.LogViewer", "Tailpane");
         gpui_kit::init(cx);
-        trace("gpui_kit init");
         theme::init(cx);
-        trace("themes");
         actions::bind(cx);
-        let settings = Settings::load();
-        let theme_setting = settings.theme.clone();
-        trace("settings");
-        let cfg = UiConfig::new(settings, cx);
-        trace("ui config (fonts)");
-        cx.set_global(cfg);
-        theme::apply(&theme_setting, None, cx);
-
-        let opts = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1400.), px(880.)), cx))),
-            window_min_size: Some(size(px(640.), px(400.))),
-            ..TitleBar::window_options()
-        };
-        let res = gpui_kit::open_window(opts, cx, move |window, cx| {
-            trace("window created");
-            window.set_window_title("Tailpane");
-            let v = cx.new(|cx| TailApp::new(paths.clone(), open_rx.clone(), window, cx));
-            trace("root view built");
-            v
-        });
-        trace("open_window returned");
-        if let Err(e) = res {
-            eprintln!("cannot open window: {e}");
-            cx.quit();
+        match choice {
+            Some(p) => {
+                if !start_profile(&p, paths.clone(), cx) {
+                    cx.quit();
+                }
+            }
+            None => {
+                theme::apply("system", None, cx);
+                picker::open(paths.clone(), cx);
+            }
         }
     });
+}
+
+/// Claims `name` for this process and opens its main window. If another
+/// process got there first, hands the files over and returns false.
+pub fn start_profile(name: &str, paths: Vec<PathBuf>, cx: &mut App) -> bool {
+    let mut state = AppState::load();
+    if !profiles::exists(name) {
+        let from = state.last_profile.clone().unwrap_or_else(|| profiles::DEFAULT.to_string());
+        if let Err(e) = profiles::create(name, Some(&from)) {
+            eprintln!("cannot create profile {name}: {e}");
+            return false;
+        }
+    }
+    let Some(open_rx) = instance::acquire(name) else {
+        instance::hand_off(name, &paths);
+        return false;
+    };
+    tail_app::paths::set_profile(name);
+    state.last_profile = Some(name.to_string());
+    let _ = state.save();
+
+    let settings = Settings::load();
+    let theme_setting = settings.theme.clone();
+    let cfg = UiConfig::new(settings, cx);
+    cx.set_global(cfg);
+    theme::apply(&theme_setting, None, cx);
+
+    let title = if name == profiles::DEFAULT { "Tailpane".to_string() } else { format!("Tailpane — {name}") };
+    let opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1400.), px(880.)), cx))),
+        window_min_size: Some(size(px(640.), px(400.))),
+        ..TitleBar::window_options()
+    };
+    let res = gpui_kit::open_window(opts, cx, move |window, cx| {
+        trace("window created");
+        window.set_window_title(&title);
+        let v = cx.new(|cx| TailApp::new(paths.clone(), open_rx.clone(), window, cx));
+        trace("root view built");
+        v
+    });
+    if let Err(e) = res {
+        eprintln!("cannot open window: {e}");
+        return false;
+    }
+    true
 }

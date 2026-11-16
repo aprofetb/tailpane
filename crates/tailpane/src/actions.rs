@@ -39,6 +39,12 @@ gpui_kit::actions!(
         SelectAll,
         GoToLine,
         ClearView,
+        ToggleWrap,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        ScrollLineStart,
+        OpenProfile,
     ]
 );
 
@@ -81,5 +87,12 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-a", SelectAll, Some(LOG_CTX)),
         KeyBinding::new("ctrl-g", GoToLine, Some(LOG_CTX)),
         KeyBinding::new("ctrl-k ctrl-k", ClearView, Some(LOG_CTX)),
+        KeyBinding::new("alt-z", ToggleWrap, Some(LOG_CTX)),
+        KeyBinding::new("ctrl-=", ZoomIn, Some(LOG_CTX)),
+        KeyBinding::new("ctrl-+", ZoomIn, Some(LOG_CTX)),
+        KeyBinding::new("ctrl-shift-=", ZoomIn, Some(LOG_CTX)),
+        KeyBinding::new("ctrl--", ZoomOut, Some(LOG_CTX)),
+        KeyBinding::new("ctrl-0", ZoomReset, Some(LOG_CTX)),
+        KeyBinding::new("shift-home", ScrollLineStart, Some(LOG_CTX)),
     ]);
 }

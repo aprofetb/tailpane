@@ -135,7 +135,7 @@ impl TailApp {
             while let Ok(paths) = open_rx.recv_async().await {
                 if this
                     .update_in(cx, |this, window, cx| {
-                        this.open_paths(paths, window, cx);
+                        this.open_paths(paths, None, window, cx);
                         window.activate_window();
                     })
                     .is_err()
@@ -175,7 +175,7 @@ impl TailApp {
             app.start_live(s, window, cx);
         }
         if !initial_paths.is_empty() {
-            app.open_paths(initial_paths, window, cx);
+            app.open_paths(initial_paths, None, window, cx);
         }
         cx.on_app_quit(|this, _cx| {
             this.save_now();
@@ -202,7 +202,7 @@ impl TailApp {
         };
         let follow = s.follow && settings.follow_on_open;
         let id = s.id.clone();
-        let view = cx.new(|cx| LogView::new(id.clone(), source.clone(), follow, cx));
+        let view = cx.new(|cx| LogView::new(id.clone(), source.clone(), follow, s.wrap, s.zoom, cx));
         if let Some(f) = &s.filter {
             view.update(cx, |v, cx| v.open_filter(Some(f), window, cx));
         }
@@ -219,24 +219,38 @@ impl TailApp {
                 }
                 this.schedule_save(cx);
             }
+            LogViewEvent::PrefsChanged { wrap, zoom } => {
+                if let Some(s) = this.ws.session_mut(&sid) {
+                    s.wrap = *wrap;
+                    s.zoom = *zoom;
+                }
+                this.schedule_save(cx);
+                cx.notify(); // pane header shows the zoom level
+            }
         });
         let epoch = source.snapshot().reset_epoch;
         self.live.insert(id, Live { source, _feed: feed, view, seen: 0, ready: false, unread: 0, epoch, version: u64::MAX, last_abs: 0, fast_poll: None, _sub: sub });
         self.engine.kick();
     }
 
-    /// Adds a session as a tab and shows it (in an empty pane if there is one).
-    pub fn add_session(&mut self, s: Session, window: &mut Window, cx: &mut Context<Self>) {
+    /// Adds a session as a tab and shows it: in `target` if given, otherwise
+    /// in an empty pane if there is one, otherwise in the focused pane.
+    pub fn add_session(&mut self, s: Session, target: Option<PaneId>, window: &mut Window, cx: &mut Context<Self>) {
         // Opening a log brings the grid back if settings were showing.
         self.show_settings = false;
-        // Re-opening the same file just shows the existing tab.
+        let target = target.filter(|p| self.ws.layout.contains_pane(*p));
+        // Re-opening the same source just shows the existing tab.
         if let Some(existing) = self.ws.sessions.iter().find(|x| x.spec == s.spec).map(|x| x.id.clone()) {
+            if let Some(p) = target {
+                let nid = self.next_pane_id();
+                self.ws.layout.move_session(&existing, p, DropZone::Center, nid);
+            }
             self.show_session(&existing, window, cx);
             return;
         }
         self.start_live(&s, window, cx);
         let id = self.ws.add(s);
-        let target = self.ws.layout.panes().into_iter().find(|p| p.1.is_none()).map(|p| p.0).unwrap_or(self.focused_pane);
+        let target = target.unwrap_or_else(|| self.ws.layout.panes().into_iter().find(|p| p.1.is_none()).map(|p| p.0).unwrap_or(self.focused_pane));
         self.ws.layout.set_session(target, Some(id.clone()));
         self.focus_pane(target, cx);
         if let Some(l) = self.live.get(&id) {
@@ -246,15 +260,24 @@ impl TailApp {
         cx.notify();
     }
 
-    pub fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens files as tabs; the first one goes into `target` if given.
+    pub fn open_paths(&mut self, paths: Vec<PathBuf>, target: Option<PaneId>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut target = target;
         for p in paths {
             if p.is_dir() {
                 continue;
             }
             cx.update_global::<UiConfig, _>(|c, _| c.settings.remember_recent(p.clone()));
-            self.add_session(Session::new(SourceSpec::File { path: p }), window, cx);
+            self.add_session(Session::new(SourceSpec::File { path: p }), target.take(), window, cx);
         }
         let _ = self.settings(cx).save();
+    }
+
+    /// Shows an existing tab in `pane` (swapping if it is visible elsewhere).
+    pub fn show_in_pane(&mut self, id: &SessionId, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let nid = self.next_pane_id();
+        self.ws.layout.move_session(id, pane, DropZone::Center, nid);
+        self.show_session(id, window, cx);
     }
 
     fn show_session(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
@@ -755,14 +778,16 @@ impl TailApp {
                 .menu("Open file…", Box::new(OpenFile))
                 .menu("Open remote log (SSH)…", Box::new(OpenRemote))
                 .menu("Run local command…", Box::new(OpenCommand))
-                .menu("Reopen closed tab", Box::new(ReopenClosedTab));
+                .menu("Reopen closed tab", Box::new(ReopenClosedTab))
+                .separator()
+                .menu("Open another profile…", Box::new(OpenProfile));
             if !recent.is_empty() {
                 m = m.separator().label("Recent files");
                 for p in &recent {
                     let me = me.clone();
                     let p2 = p.clone();
                     m = m.item(PopupMenuItem::new(p.display().to_string()).on_click(move |_, window, cx| {
-                        let _ = me.update(cx, |this, cx| this.open_paths(vec![p2.clone()], window, cx));
+                        let _ = me.update(cx, |this, cx| this.open_paths(vec![p2.clone()], None, window, cx));
                     }));
                 }
             }
@@ -868,7 +893,7 @@ impl TailApp {
                     .min_w_0()
                     .items_end()
                     .gap_1()
-                    .child(h_flex().flex_none().h_full().items_center().gap_1().px_2().child(Icon::new(IconName::SquareTerminal).small().text_color(theme.primary)).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Tailpane")))
+                    .child(h_flex().flex_none().h_full().items_center().gap_1().px_2().child(img(app_icon()).size(px(18.))).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Tailpane")).when(tail_app::paths::profile() != tail_app::profiles::DEFAULT, |d| d.child(div().px_1p5().rounded(px(4.)).bg(theme.primary.opacity(0.15)).text_xs().text_color(theme.primary).child(tail_app::paths::profile()))))
                     .when(top_tabs, |d| {
                         d.child(
                             h_flex()
@@ -1033,6 +1058,8 @@ impl TailApp {
             let snap = live.map(|l| l.source.snapshot());
             let status = snap.as_ref().map(|s| s.status.clone());
             let follow = live.map(|l| l.view.read(cx).follow).unwrap_or(false);
+            let wrap_on = live.map(|l| l.view.read(cx).wrap(cx)).unwrap_or(false);
+            let zoom = live.map(|l| l.view.read(cx).zoom).unwrap_or(1.0);
             let view = live.map(|l| l.view.clone());
             let drag = session.map(|id| DraggedTab { id: id.clone(), title: title.clone() });
             h_flex()
@@ -1067,7 +1094,32 @@ impl TailApp {
                         v3.focus_handle(cx).focus(w, cx);
                         w.dispatch_action(Box::new(ToggleFilter), cx);
                     })))
+                    .child({
+                        let v4 = v.clone();
+                        Button::new(("wrap", pane as usize)).xsmall().when(wrap_on, |b| b.primary()).when(!wrap_on, |b| b.ghost()).label("Wrap").tooltip("Wrap long lines in this pane (Alt+Z)").on_click(cx.listener(move |_, _, _, cx| {
+                            v4.update(cx, |v, cx| v.toggle_wrap(cx));
+                        }))
+                    })
+                    .child({
+                        let v5 = v.clone();
+                        Button::new(("zoom-out", pane as usize)).xsmall().ghost().icon(IconName::Minus).tooltip("Smaller text in this pane (Ctrl+-)").on_click(cx.listener(move |_, _, _, cx| {
+                            v5.update(cx, |v, cx| v.set_zoom(v.zoom - 0.1, cx));
+                        }))
+                    })
+                    .child({
+                        let v6 = v.clone();
+                        Button::new(("zoom-reset", pane as usize)).xsmall().ghost().label(format!("{:.0}%", zoom * 100.0)).tooltip("Reset text size (Ctrl+0)").on_click(cx.listener(move |_, _, _, cx| {
+                            v6.update(cx, |v, cx| v.set_zoom(1.0, cx));
+                        }))
+                    })
+                    .child({
+                        let v7 = v.clone();
+                        Button::new(("zoom-in", pane as usize)).xsmall().ghost().icon(IconName::Plus).tooltip("Larger text in this pane (Ctrl+=, Ctrl+wheel)").on_click(cx.listener(move |_, _, _, cx| {
+                            v7.update(cx, |v, cx| v.set_zoom(v.zoom + 0.1, cx));
+                        }))
+                    })
                 })
+                .when(session.is_some(), |d| d.child(self.pane_open_menu(pane, true, cx)))
                 .child(Button::new(("split-r", pane as usize)).xsmall().ghost().icon(IconName::PanelRight).tooltip("Split right").on_click(cx.listener(move |this, _, _, cx| {
                     this.focused_pane = pane;
                     this.split_focused(DropZone::Right, cx);
@@ -1084,17 +1136,30 @@ impl TailApp {
         let body: AnyElement = match live {
             // Cached: a pane re-renders only when its own log changed.
             Some(l) => div().flex_1().min_h_0().child(l.view.clone().cached(StyleRefinement::default().size_full())).into_any_element(),
-            None => v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .text_color(theme.muted_foreground)
-                .text_sm()
-                .child(Icon::new(IconName::Inbox).large())
-                .child("Click a tab or drag one here")
-                .child(div().text_xs().child("Drop on an edge to split, in the middle to replace"))
-                .into_any_element(),
+            None => {
+                let me = cx.entity().downgrade();
+                v_flex()
+                    .id(("empty", pane as usize))
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .text_color(theme.muted_foreground)
+                    .text_sm()
+                    .child(Icon::new(IconName::Inbox).large())
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Button::new(("e-file", pane as usize)).small().outline().icon(IconName::FileText).label("Open file…").on_click(cx.listener(move |_, _, w, cx| crate::dialogs::open_file(Some(pane), w, cx))))
+                            .child(Button::new(("e-remote", pane as usize)).small().outline().icon(IconName::Globe).label("Remote log…").on_click(cx.listener(move |this, _, w, cx| crate::dialogs::open_remote(this, Some(pane), w, cx))))
+                            .child(Button::new(("e-cmd", pane as usize)).small().outline().icon(IconName::SquareTerminal).label("Command…").on_click(cx.listener(move |this, _, w, cx| crate::dialogs::open_command(this, Some(pane), w, cx))))
+                            .when(!self.ws.sessions.is_empty(), |d| d.child(self.pane_open_menu(pane, false, cx))),
+                    )
+                    .child("or click a tab, or drag one here")
+                    .child(div().text_xs().child("Drop on an edge to split, in the middle to replace"))
+                    .context_menu(move |menu, _, _| pane_menu_items(menu, me.clone(), pane))
+                    .into_any_element()
+            }
         };
 
         let overlay = hint.map(|h| zone_overlay(h.zone, theme.drop_target, theme.drag_border));
@@ -1224,6 +1289,56 @@ impl TailApp {
     }
 }
 
+impl TailApp {
+    /// "Open here / show a tab here" menu for a pane. `replace` = the pane is busy.
+    fn pane_open_menu(&self, pane: PaneId, replace: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity().downgrade();
+        let tabs: Vec<(SessionId, String)> = self
+            .ws
+            .sessions
+            .iter()
+            .filter(|s| self.ws.layout.session_in(pane) != Some(&s.id))
+            .map(|s| (s.id.clone(), self.title_of(s)))
+            .collect();
+        let b = Button::new(("open-here", pane as usize)).xsmall();
+        let b = if replace { b.ghost().icon(IconName::Replace).tooltip("Show something else in this pane") } else { b.outline().label("Show a tab").icon(IconName::ChevronDown) };
+        b.dropdown_menu(move |menu, _, _| {
+            let mut m = pane_menu_items(menu, me.clone(), pane);
+            if !tabs.is_empty() {
+                m = m.separator().label("Show tab here");
+                for (id, title) in &tabs {
+                    let me = me.clone();
+                    let id = id.clone();
+                    m = m.item(PopupMenuItem::new(title.clone()).on_click(move |_, window, cx| {
+                        let _ = me.update(cx, |this, cx| this.show_in_pane(&id, pane, window, cx));
+                    }));
+                }
+            }
+            m
+        })
+    }
+}
+
+/// Open-file / remote / command items that target one pane.
+fn pane_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, pane: PaneId) -> PopupMenu {
+    let (m1, m2, m3) = (me.clone(), me.clone(), me);
+    menu.item(PopupMenuItem::new("Open file here…").on_click(move |_, window, cx| {
+        let _ = m1.update(cx, |_, cx| crate::dialogs::open_file(Some(pane), window, cx));
+    }))
+    .item(PopupMenuItem::new("Open remote log here…").on_click(move |_, window, cx| {
+        let _ = m2.update(cx, |this, cx| crate::dialogs::open_remote(this, Some(pane), window, cx));
+    }))
+    .item(PopupMenuItem::new("Run command here…").on_click(move |_, window, cx| {
+        let _ = m3.update(cx, |this, cx| crate::dialogs::open_command(this, Some(pane), window, cx));
+    }))
+}
+
+/// The app icon (same artwork as the exe icon).
+pub fn app_icon() -> Arc<Image> {
+    static ICON: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/tailpane.png").to_vec()))).clone()
+}
+
 fn node_at<'a>(n: &'a LayoutNode, path: &[usize]) -> Option<&'a LayoutNode> {
     let mut n = n;
     for &i in path {
@@ -1306,9 +1421,10 @@ impl Render for TailApp {
             .bg(theme.background)
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
-            .on_action(cx.listener(|_, _: &OpenFile, window, cx| crate::dialogs::open_file(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenRemote, window, cx| crate::dialogs::open_remote(this, window, cx)))
-            .on_action(cx.listener(|this, _: &OpenCommand, window, cx| crate::dialogs::open_command(this, window, cx)))
+            .on_action(cx.listener(|_, _: &OpenFile, window, cx| crate::dialogs::open_file(None, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenRemote, window, cx| crate::dialogs::open_remote(this, None, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenCommand, window, cx| crate::dialogs::open_command(this, None, window, cx)))
+            .on_action(cx.listener(|_, _: &OpenProfile, _, _| crate::instance::launch_another()))
             .on_action(cx.listener(|this, _: &ManageHosts, window, cx| crate::dialogs::manage_hosts(this, window, cx)))
             .on_action(cx.listener(|this, _: &SaveLayoutAs, window, cx| crate::dialogs::save_layout_as(this, window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
@@ -1320,7 +1436,7 @@ impl Render for TailApp {
             .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.cycle_tab(-1, w, cx)))
             .on_action(cx.listener(|this, _: &ReopenClosedTab, w, cx| {
                 if let Some(s) = this.closed.pop() {
-                    this.add_session(s, w, cx);
+                    this.add_session(s, None, w, cx);
                 }
             }))
             .on_action(cx.listener(|_, _: &ToggleTabPosition, _, cx| {
@@ -1366,7 +1482,7 @@ impl Render for TailApp {
                     .when(left_tabs, |d| d.child(self.render_sidebar(cx)))
                     .child(content)
                     .drag_over::<ExternalPaths>(|st, _, _, cx| st.bg(cx.theme().drop_target))
-                    .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_paths(p.paths().to_vec(), window, cx))),
+                    .on_drop(cx.listener(|this, p: &ExternalPaths, window, cx| this.open_paths(p.paths().to_vec(), None, window, cx))),
             )
             .when(show_status, |d| d.child(self.render_status_bar(cx)))
     }

@@ -298,6 +298,22 @@ impl Render for SettingsView {
                     .child(row("Follow new lines when opening", Some("Scroll stays at the end until you scroll up."), check("follow", s.follow_on_open, |s, v| s.follow_on_open = v), cx))
                     .child(row("Restore tabs and grid on start", None, check("restore", s.restore_session, |s, v| s.restore_session = v), cx))
                     .child(row("Open at startup", None, chips("startup", layouts, &s.startup_layout, |s, v| s.startup_layout = v), cx))
+                    .child({
+                        let state = tail_app::profiles::AppState::load();
+                        let mut opts: Vec<(Option<String>, SharedString)> = vec![(None, "Last used".into())];
+                        opts.extend(tail_app::profiles::list().into_iter().map(|n| (Some(n.clone()), n.into())));
+                        let mut r = h_flex().gap_1().flex_wrap().justify_end().max_w(px(520.));
+                        for (i, (v, label)) in opts.into_iter().enumerate() {
+                            let sel = v == state.startup_profile;
+                            r = r.child(Button::new(("sprof", i)).small().when(sel, |b| b.primary()).when(!sel, |b| b.outline()).label(label).on_click(cx.listener(move |_, _, _, cx| {
+                                let mut st = tail_app::profiles::AppState::load();
+                                st.startup_profile = v.clone();
+                                let _ = st.save();
+                                cx.notify();
+                            })));
+                        }
+                        row("Startup profile", Some("Opened when no Tailpane window is running. With one running, a new launch asks which profile to open."), r, cx)
+                    })
                     .child(row("Recent files kept", None, div().w(px(90.)).child(Input::new(&self.recent_limit).small()), cx))
                     .child(row("Clear recent files", None, Button::new("clear-recent").small().outline().label("Clear").on_click(|_, _, cx| update_settings(cx, |s| s.recent_files.clear())), cx))
                     .into_any_element()
