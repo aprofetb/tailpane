@@ -1241,8 +1241,9 @@ impl TailApp {
                     .item(mk("Restart / reconnect", |this, id, w, cx| this.restart_session(id, w, cx)))
                     .item(mk("Info…", |this, id, w, cx| crate::info::open(this, id.clone(), w, cx)))
                     .separator()
-                    .item(mk("Floating copy", |this, id, w, cx| this.open_float(id, w, cx)))
-                    .item(mk("Picture in picture", |this, id, _, cx| this.open_pip(id, cx)));
+                    // The action only shows its shortcut; the click handler opens this tab.
+                    .item(mk("Floating copy", |this, id, w, cx| this.open_float(id, w, cx)).action(Box::new(FloatTab)))
+                    .item(mk("Picture in picture", |this, id, _, cx| this.open_pip(id, cx)).action(Box::new(PipTab)));
                 if path_for_menu.is_some() {
                     m = m
                         .item(mk("Copy path", |this, id, _, cx| {
@@ -1775,8 +1776,8 @@ impl TailApp {
                 .when_some(view.clone().zip(session.cloned()), |d, (v, id)| d.children(self.view_buttons(pane as usize, &v, &id, cx)))
                 .when_some(session.cloned(), |d, id| {
                     let id2 = id.clone();
-                    d.child(lb(Button::new(("float", pane as usize)).xsmall().ghost().icon(Icon::empty().path("icons/app-window.svg")), "Float").tooltip("Floating copy over the grid (to keep an eye on it)").on_click(cx.listener(move |this, _, w, cx| this.open_float(&id, w, cx))))
-                        .child(lb(Button::new(("pip", pane as usize)).xsmall().ghost().icon(Icon::empty().path("icons/picture-in-picture-2.svg")), "PiP").tooltip("Picture in picture: a small window on top of other apps").on_click(cx.listener(move |this, _, _, cx| this.open_pip(&id2, cx))))
+                    d.child(lb(Button::new(("float", pane as usize)).xsmall().ghost().icon(Icon::empty().path("icons/app-window.svg")), "Float").tooltip("Floating copy over the grid (Ctrl+Shift+N)").on_click(cx.listener(move |this, _, w, cx| this.open_float(&id, w, cx))))
+                        .child(lb(Button::new(("pip", pane as usize)).xsmall().ghost().icon(Icon::empty().path("icons/picture-in-picture-2.svg")), "PiP").tooltip("Picture in picture: a small window on top of other apps (Ctrl+Shift+P)").on_click(cx.listener(move |this, _, _, cx| this.open_pip(&id2, cx))))
                 })
                 .when(session.is_some(), |d| d.child(self.pane_open_menu(pane, true, cx)))
                 .child(lb(Button::new(("split-r", pane as usize)).xsmall().ghost().icon(IconName::PanelRight), "Split right").tooltip("Split right").on_click(cx.listener(move |this, _, _, cx| {

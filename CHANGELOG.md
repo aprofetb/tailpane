@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5 (2026-11-16)
+
+- The tab menu and the pane header tooltips show the shortcuts for Floating copy (Ctrl+Shift+N)
+  and Picture in picture (Ctrl+Shift+P).
+
 ## 0.4.4 (2026-11-16)
 
 - Fix: an empty bubble followed the mouse while dragging a grid divider.
