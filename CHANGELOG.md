@@ -10,6 +10,7 @@
   current-line highlight drifted away from the text.
 - Fix: a tab's filter came back after a restart with only its "show" text: the "hide" text and the
   match case and regex options are now restored too (also in floating copies and PiP windows).
+- Fix: dragging a scrollbar (horizontal or vertical) also selected the line under it.
 - The SSH tests and the local test server generate their keys at run time; no keys are kept in the
   repository.
 

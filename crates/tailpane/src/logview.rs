@@ -100,6 +100,8 @@ pub struct LogView {
     last_max_cols: usize,
     /// The horizontal scrollbar was shown last frame (it takes a row's space).
     last_hbar: bool,
+    /// The vertical scrollbar was shown last frame.
+    last_vbar: bool,
     /// `follow` as last reported to the app.
     reported_follow: bool,
     /// Find/filter bar state as last reported (the pane header shows it).
@@ -149,6 +151,7 @@ impl LogView {
             last_wrap: false,
             last_max_cols: 0,
             last_hbar: false,
+            last_vbar: false,
             reported_follow: follow,
             reported_bars: (false, false),
             last_removed: 0,
@@ -649,9 +652,21 @@ impl LogView {
         }
     }
 
+    /// Is `p` on a scrollbar (the strip along the right or bottom edge)?
+    /// Pressing there drags the bar; it must not select text.
+    fn on_scrollbar(&self, p: Point<Pixels>) -> bool {
+        let b = self.lines_bounds.get();
+        let right = b.origin.x + b.size.width;
+        let bottom = b.origin.y + b.size.height;
+        (self.last_vbar && p.x >= right - px(10.) && p.x <= right) || (self.last_hbar && p.y >= bottom - px(10.) && p.y <= bottom)
+    }
+
     fn mouse_down_text(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         cx.emit(LogViewEvent::Activated);
+        if self.on_scrollbar(ev.position) {
+            return;
+        }
         let Some((pos, gutter)) = self.pos_at(ev.position) else { return };
         let rect = ev.modifiers.alt;
         self.sel = Some(match (self.sel, ev.modifiers.shift) {
@@ -853,6 +868,9 @@ impl Render for LogView {
                             cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                 this.focus.focus(window, cx);
                                 cx.emit(LogViewEvent::Activated);
+                                if this.on_scrollbar(ev.position) {
+                                    return;
+                                }
                                 // Wrapped lines: selection is by whole lines.
                                 let anchor = match this.sel {
                                     Some(s) if ev.modifiers.shift => s.line_range().0,
@@ -986,6 +1004,7 @@ impl Render for LogView {
         let thumb_h = if rows_total == 0 { track_h } else { (track_h * self.visible_rows as f32 / rows_total as f32).clamp(24.0_f32.min(track_h), track_h) };
         let thumb_y = if max_top == 0 { 0.0 } else { (track_h - thumb_h) * (self.top as f32 / max_top as f32) };
         let show_bar = rows_total > self.visible_rows;
+        self.last_vbar = show_bar;
         let show_hbar = max_scroll_x > 0.0;
         if show_hbar != self.last_hbar {
             self.last_hbar = show_hbar;
