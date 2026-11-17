@@ -1517,7 +1517,7 @@ impl TailApp {
     /// Grid arrangements (the tabs stay; only the panes change).
     fn grid_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
-        Button::new("grid").ghost().small().icon(IconName::LayoutDashboard).label("Grid").tooltip("Arrange the panes").dropdown_menu(move |menu, _, _| {
+        Button::new("grid").ghost().small().icon(IconName::LayoutDashboard).tooltip("Grid: arrange the panes").dropdown_menu(move |menu, _, _| {
             let preset = |label: &'static str, mk: fn() -> LayoutNode| {
                 let me = me.clone();
                 PopupMenuItem::new(label).on_click(move |_, _, cx| {
@@ -1700,7 +1700,7 @@ impl TailApp {
                                     .tooltip(if on_top { crate::actions::tip("Always on top: on", "ToggleAlwaysOnTop", cx) } else { crate::actions::tip("Keep this window on top of other apps", "ToggleAlwaysOnTop", cx) })
                                     .on_click(cx.listener(|_, _, _, cx| toggle_on_top(cx)))
                             })
-                            .child(Button::new("tabpos").ghost().small().icon(if top_tabs { IconName::PanelLeft } else { IconName::PanelBottom }).tooltip(if top_tabs { crate::actions::tip("Show tabs on the left", "ToggleTabPosition", cx) } else { crate::actions::tip("Show tabs on top", "ToggleTabPosition", cx) }).on_click(cx.listener(|_, _, _, cx| toggle_tab_position(cx))))
+                            .child(Button::new("tabpos").ghost().small().icon(if top_tabs { Icon::new(IconName::PanelLeft) } else { Icon::empty().path("icons/panel-top.svg") }).tooltip(if top_tabs { crate::actions::tip("Show tabs on the left", "ToggleTabPosition", cx) } else { crate::actions::tip("Show tabs on top", "ToggleTabPosition", cx) }).on_click(cx.listener(|_, _, _, cx| toggle_tab_position(cx))))
                             .child({
                                 // A dropdown like the Grid menu: every installed theme.
                                 let me = cx.entity().downgrade();
