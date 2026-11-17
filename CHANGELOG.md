@@ -11,6 +11,9 @@
 - Fix: a tab's filter came back after a restart with only its "show" text: the "hide" text and the
   match case and regex options are now restored too (also in floating copies and PiP windows).
 - Fix: dragging a scrollbar (horizontal or vertical) also selected the line under it.
+- Fix: if another program (e.g. antivirus) briefly had a settings, workspace or hosts file open, it
+  was read as missing and Tailpane started with defaults, which the next save would write over the
+  real file. Reading and saving now wait for the file (up to about 2 s).
 - The SSH tests and the local test server generate their keys at run time; no keys are kept in the
   repository.
 
