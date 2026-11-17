@@ -57,7 +57,8 @@ jobs:
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           Copy-Item target/release/tailpane.exe "tailpane-$v.exe"
           $sums = foreach ($f in "$name.zip", "tailpane-$v.exe") { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f }
-          $sums | Set-Content SHA256SUMS.txt
+          # LF line endings, so `sha256sum -c SHA256SUMS.txt` works on any system.
+          [IO.File]::WriteAllText("$PWD/SHA256SUMS.txt", ($sums -join "`n") + "`n")
           # Release notes: this version's section of CHANGELOG.md.
           $lines = Get-Content CHANGELOG.md
           $start = ($lines | Select-String -Pattern "^## $([regex]::Escape($v))\b").LineNumber
