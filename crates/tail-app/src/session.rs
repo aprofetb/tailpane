@@ -49,15 +49,68 @@ pub struct Session {
     pub encoding: Option<String>,
     #[serde(default = "yes")]
     pub follow: bool,
-    /// Last filter text, restored with the session.
-    #[serde(default)]
-    pub filter: Option<String>,
+    /// The line filter (text and options), restored with the session.
+    #[serde(default, deserialize_with = "filter_compat")]
+    pub filter: Option<FilterState>,
     /// Wrap long lines in this tab (`None` = the setting).
     #[serde(default)]
     pub wrap: Option<bool>,
     /// Text zoom of this tab (1.0 = the font size setting).
     #[serde(default = "one")]
     pub zoom: f32,
+}
+
+/// A line filter as the user set it: what to show, what to hide, and how
+/// to match.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterState {
+    /// Show lines containing this (`|` separates alternatives in regex mode).
+    pub include: String,
+    /// Hide lines containing this.
+    pub exclude: String,
+    pub case_sensitive: bool,
+    pub regex: bool,
+}
+
+impl FilterState {
+    /// No text to filter by.
+    pub fn is_empty(&self) -> bool {
+        self.include.trim().is_empty() && self.exclude.trim().is_empty()
+    }
+
+    /// Short description, e.g. `"ERROR" (regex, match case), not "health"`.
+    pub fn summary(&self) -> String {
+        let mut opts = Vec::new();
+        if self.regex {
+            opts.push("regex");
+        }
+        if self.case_sensitive {
+            opts.push("match case");
+        }
+        let opts = if opts.is_empty() { String::new() } else { format!(" ({})", opts.join(", ")) };
+        match (self.include.trim().is_empty(), self.exclude.trim().is_empty()) {
+            (false, true) => format!("\"{}\"{opts}", self.include),
+            (true, false) => format!("not \"{}\"{opts}", self.exclude),
+            _ => format!("\"{}\", not \"{}\"{opts}", self.include, self.exclude),
+        }
+    }
+}
+
+/// Reads a saved filter: an object, or (files from 0.5.1 and older) just the
+/// text to show.
+fn filter_compat<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<FilterState>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Text(String),
+        Full(FilterState),
+    }
+    Ok(match Option::<Saved>::deserialize(d)? {
+        Some(Saved::Text(t)) if !t.trim().is_empty() => Some(FilterState { include: t, ..Default::default() }),
+        Some(Saved::Full(f)) if !f.is_empty() => Some(f),
+        _ => None,
+    })
 }
 
 fn one() -> f32 {
@@ -120,8 +173,9 @@ pub fn new_id() -> SessionId {
 #[serde(default)]
 pub struct ViewPrefs {
     pub follow: bool,
-    /// Include text of the line filter.
-    pub filter: Option<String>,
+    /// The line filter.
+    #[serde(deserialize_with = "filter_compat")]
+    pub filter: Option<FilterState>,
     pub wrap: Option<bool>,
     pub zoom: f32,
 }
@@ -308,7 +362,7 @@ mod tests {
         let a = w.add(Session::new(SourceSpec::Command { command_line: "a".into() }));
         let b = w.add(Session::new(SourceSpec::Command { command_line: "b".into() }));
         w.floats.push(FloatPane { id: 1, session: a.clone(), rect: Rect { x: 1.0, y: 2.0, w: 300.0, h: 200.0 }, expanded: true, view: ViewPrefs::default() });
-        w.pips.push(PipPane { id: 2, session: a.clone(), rect: None, opacity: 0.8, flash: true, flash_on: FlashOn::Shown, view: ViewPrefs { filter: Some("ERROR".into()), ..Default::default() } });
+        w.pips.push(PipPane { id: 2, session: a.clone(), rect: None, opacity: 0.8, flash: true, flash_on: FlashOn::Shown, view: ViewPrefs { filter: Some(FilterState { include: "ERROR|WARN".into(), exclude: "health".into(), case_sensitive: true, regex: true }), ..Default::default() } });
         w.pips.push(PipPane { id: 3, session: b.clone(), rect: None, opacity: 1.0, flash: false, flash_on: FlashOn::AnyLine, view: ViewPrefs::default() });
         assert_eq!(w.next_extra_id(), 4);
         // Saved and loaded unchanged; older files without these fields load too.
@@ -325,6 +379,23 @@ mod tests {
         w.sessions.clear();
         w.repair();
         assert!(w.pips.is_empty());
+    }
+
+    #[test]
+    fn filters_keep_their_options_and_old_files_still_load() {
+        let f = FilterState { include: "err(or)?".into(), exclude: "health".into(), case_sensitive: true, regex: true };
+        let mut s = Session::new(SourceSpec::Command { command_line: "x".into() });
+        s.filter = Some(f.clone());
+        let back: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.filter, Some(f));
+        // 0.5.1 and older saved only the text to show.
+        let old: Session = serde_json::from_str(r#"{"id":"a","spec":{"kind":"command","command_line":"x"},"filter":"ERROR"}"#).unwrap();
+        assert_eq!(old.filter, Some(FilterState { include: "ERROR".into(), ..Default::default() }));
+        let none: Session = serde_json::from_str(r#"{"id":"a","spec":{"kind":"command","command_line":"x"},"filter":null}"#).unwrap();
+        assert_eq!(none.filter, None);
+        let prefs: ViewPrefs = serde_json::from_str(r#"{"filter":"WARN"}"#).unwrap();
+        assert_eq!(prefs.filter.unwrap().include, "WARN");
+        assert_eq!(FilterState { include: "a".into(), exclude: "b".into(), case_sensitive: false, regex: true }.summary(), "\"a\", not \"b\" (regex)");
     }
 
     #[test]

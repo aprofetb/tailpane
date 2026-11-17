@@ -61,8 +61,8 @@ struct FilterBar {
 pub enum LogViewEvent {
     /// The user interacted with the view (focus moves to its pane).
     Activated,
-    /// Find/filter text changed (persisted with the session).
-    FilterChanged(Option<String>),
+    /// The filter changed: text or options (persisted with the session).
+    FilterChanged(Option<tail_app::FilterState>),
     /// Per-pane wrap or zoom changed (persisted with the session).
     PrefsChanged { wrap: Option<bool>, zoom: f32 },
     /// The view started following the end again (new lines count as seen).
@@ -376,12 +376,16 @@ impl LogView {
         self.filter.is_some()
     }
 
-    /// Opens the filter bar, optionally with an initial include text.
-    pub fn open_filter(&mut self, initial: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the filter bar, optionally as saved before (texts and options).
+    pub fn open_filter(&mut self, initial: Option<&tail_app::FilterState>, window: &mut Window, cx: &mut Context<Self>) {
         let include = cx.new(|cx| InputState::new(window, cx).placeholder("Show lines containing… (| separates alternatives in regex mode)"));
         let exclude = cx.new(|cx| InputState::new(window, cx).placeholder("Hide lines containing…"));
-        if let Some(t) = initial {
-            include.update(cx, |s, cx| s.set_value(t.to_string(), window, cx));
+        let mut opts = MatchOptions::default();
+        if let Some(f) = initial {
+            include.update(cx, |s, cx| s.set_value(f.include.clone(), window, cx));
+            exclude.update(cx, |s, cx| s.set_value(f.exclude.clone(), window, cx));
+            opts.case_sensitive = f.case_sensitive;
+            opts.regex = f.regex;
         }
         let mut subs = Vec::new();
         for inp in [&include, &exclude] {
@@ -392,7 +396,7 @@ impl LogView {
             }));
         }
         include.update(cx, |s, cx| s.focus(window, cx));
-        self.filter = Some(FilterBar { include, exclude, opts: MatchOptions::default(), filter: None, error: None, debounce: None, _subs: subs });
+        self.filter = Some(FilterBar { include, exclude, opts, filter: None, error: None, debounce: None, _subs: subs });
         self.last_removed = 0;
         if initial.is_some() {
             self.apply_filter(cx);
@@ -443,7 +447,8 @@ impl LogView {
         add(&exc, &mut spec.exclude, &mut fb.error);
         fb.filter = if spec.is_empty() || fb.error.is_some() { None } else { Some(LineFilter::start(self.source.clone(), spec)) };
         self.top = 0;
-        cx.emit(LogViewEvent::FilterChanged((!inc.trim().is_empty()).then_some(inc)));
+        let state = tail_app::FilterState { include: inc, exclude: exc, case_sensitive: fb.opts.case_sensitive, regex: fb.opts.regex };
+        cx.emit(LogViewEvent::FilterChanged((!state.is_empty()).then_some(state)));
         cx.notify();
     }
 
@@ -594,8 +599,16 @@ impl LogView {
 
     /// The filter's include text, if a filter bar is open.
     pub fn filter_text(&self, cx: &App) -> Option<String> {
-        let t = self.filter.as_ref()?.include.read(cx).value().to_string();
-        (!t.trim().is_empty()).then_some(t)
+        let f = self.filter.as_ref()?;
+        let inc = f.include.read(cx).value().to_string();
+        let exc = f.exclude.read(cx).value().to_string();
+        if !inc.trim().is_empty() {
+            Some(inc)
+        } else if !exc.trim().is_empty() {
+            Some(format!("not {exc}"))
+        } else {
+            None
+        }
     }
 
     /// Rows this view can show: matching lines when filtered, else all lines

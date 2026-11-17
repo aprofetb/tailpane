@@ -8,6 +8,8 @@
   current keys.
 - Fix: at some zoom levels (depending on font size and display scaling) the selection and the
   current-line highlight drifted away from the text.
+- Fix: a tab's filter came back after a restart with only its "show" text: the "hide" text and the
+  match case and regex options are now restored too (also in floating copies and PiP windows).
 - The SSH tests and the local test server generate their keys at run time; no keys are kept in the
   repository.
 

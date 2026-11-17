@@ -191,7 +191,7 @@ impl Render for InfoView {
         rows.push(row("Following", if d.follow { "yes" } else { "paused" }, false, false, cx));
         rows.push(row("Wrap / zoom", format!("{} · {:.0}%", if d.wrap { "wrapping" } else { "no wrap" }, d.zoom * 100.0), false, false, cx));
         if let Some(n) = d.filtered_rows {
-            rows.push(row("Filter", format!("\"{}\" — {} lines shown", d.session.filter.clone().unwrap_or_default(), fmt_num(n as u64)), false, false, cx));
+            rows.push(row("Filter", format!("{} — {} lines shown", d.session.filter.as_ref().map(|f| f.summary()).unwrap_or_default(), fmt_num(n as u64)), false, false, cx));
         }
 
         let reveal = match &d.session.spec {
