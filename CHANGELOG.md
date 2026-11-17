@@ -1,25 +1,35 @@
 # Changelog
 
-## 0.5.1 (2026-11-16)
+## 0.5.1 (2026-11-17)
+
+New:
 
 - Settings › Keyboard shortcuts: every action with its keys; change, add, remove or reset them (one
   or all), search, "Changed only". Recording takes chords (Ctrl+K then W); keys already used by
   another action move to the new one. Changes apply at once, and button tooltips and menus show the
   current keys.
-- Fix: at some zoom levels (depending on font size and display scaling) the selection and the
-  current-line highlight drifted away from the text.
-- Fix: a tab's filter came back after a restart with only its "show" text: the "hide" text and the
-  match case and regex options are now restored too (also in floating copies and PiP windows).
 - Where horizontal and vertical borders meet, drag the junction to move them all at once (the
   borders that meet there light up on hover and while dragging; snapping and Alt work as for single
   borders).
 - The title bar's theme button opens a menu with every installed theme (and the theme editor)
   instead of toggling light/dark. Light/dark toggling is still available as a keyboard shortcut
-  (Settings > Keyboard shortcuts).
-- Fix: dragging a scrollbar (horizontal or vertical) also selected the line under it.
-- Fix: if another program (e.g. antivirus) briefly had a settings, workspace or hosts file open, it
-  was read as missing and Tailpane started with defaults, which the next save would write over the
-  real file. Reading and saving now wait for the file (up to about 2 s).
+  (Settings › Keyboard shortcuts).
+- Title bar: the Grid button is icon-only like the others, "Show tabs on top" has a matching icon,
+  and there is space between the app name and the workspace colour dot.
+
+Fixes:
+
+- If another program (e.g. antivirus) briefly had a settings, workspace or hosts file open, it was
+  read as missing and Tailpane started with defaults, which the next save would write over the real
+  file. Reading and saving now wait for the file (up to about 2 s).
+- A tab's filter came back after a restart with only its "show" text: the "hide" text and the match
+  case and regex options are now restored too (also in floating copies and PiP windows).
+- At some zoom levels (depending on font size and display scaling) the selection and the
+  current-line highlight drifted away from the text.
+- Dragging a scrollbar (horizontal or vertical) also selected the line under it.
+
+Other:
+
 - The SSH tests and the local test server generate their keys at run time; no keys are kept in the
   repository.
 
