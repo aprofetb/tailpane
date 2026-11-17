@@ -102,6 +102,16 @@ pub struct JunctionDrag {
     hs: Vec<DividerDrag>,
 }
 
+/// Element key of a divider (as recorded in `divider_bounds`).
+fn divider_key(d: &DividerDrag) -> String {
+    format!("div-{:?}-{}", d.path, d.ix + 1)
+}
+
+/// Stable id of a junction: the dividers that meet there.
+fn junction_id(j: &JunctionDrag) -> String {
+    j.vs.iter().chain(j.hs.iter()).map(divider_key).collect::<Vec<_>>().join("|")
+}
+
 /// A divider between two children of a split.
 #[derive(Clone)]
 pub struct DividerDrag {
@@ -173,6 +183,8 @@ pub struct TailApp {
     divider_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, (Bounds<Pixels>, Vec<usize>, usize)>>>,
     /// Screen bounds of each split (by tree path), for moving its dividers.
     split_bounds: std::rc::Rc<std::cell::RefCell<HashMap<Vec<usize>, Bounds<Pixels>>>>,
+    /// Dividers lit because the junction where they meet is hovered or dragged.
+    hot_dividers: Vec<String>,
     /// Top-left of the grid area (junction handles are placed relative to it).
     grid_origin: std::rc::Rc<std::cell::Cell<Point<Pixels>>>,
     /// Focus of the whole view: keyboard shortcuts and menu actions reach
@@ -266,6 +278,7 @@ impl TailApp {
             divider_bounds: Default::default(),
             split_bounds: Default::default(),
             grid_origin: Default::default(),
+            hot_dividers: Vec::new(),
             _tasks: tasks,
             _subs: subs,
         };
@@ -744,6 +757,12 @@ impl TailApp {
                 }
             }
         }
+        // Stable order and ids from frame to frame (the map has none).
+        for (_, j) in out.iter_mut() {
+            j.vs.sort_by(|a, b| (&a.path, a.ix).cmp(&(&b.path, b.ix)));
+            j.hs.sort_by(|a, b| (&a.path, a.ix).cmp(&(&b.path, b.ix)));
+        }
+        out.sort_by_key(|(_, j)| junction_id(j));
         out
     }
 
@@ -758,7 +777,13 @@ impl TailApp {
             x = self.snap_target(&all, x, true).unwrap_or(x);
             y = self.snap_target(&all, y, false).unwrap_or(y);
         }
-        let mut changed = false;
+        // Keep the borders lit for the whole drag (the mouse leaves the small
+        // handle before the drag starts, which clears the hover highlight).
+        let keys: Vec<String> = all.iter().map(divider_key).collect();
+        let mut changed = self.hot_dividers != keys;
+        if changed {
+            self.hot_dividers = keys;
+        }
         for v in &j.vs {
             changed |= self.move_divider(v, x, true);
         }
@@ -1730,6 +1755,7 @@ impl TailApp {
                         let (p1, p2) = (path.clone(), path.clone());
                         let ix = i - 1;
                         let key = format!("div-{path:?}-{i}");
+                        let hot = self.hot_dividers.contains(&key);
                         let (k1, k2) = (key.clone(), key.clone());
                         let record = self.divider_bounds.clone();
                         let owner = path.clone();
@@ -1750,7 +1776,7 @@ impl TailApp {
                                 .flex_none()
                                 .when(row, |d| d.w(px(DIVIDER)).h_full().cursor_col_resize())
                                 .when(!row, |d| d.h(px(DIVIDER)).w_full().cursor_row_resize())
-                                .bg(theme.border)
+                                .bg(if hot { theme.primary } else { theme.border })
                                 .hover(|d| d.bg(theme.primary))
                                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Drag to resize · Middle-click or Ctrl+click to merge these two panes").build(window, cx))
                                 // Merge the panes on both sides: middle-click, or Ctrl+click.
@@ -2323,18 +2349,27 @@ impl Render for TailApp {
             let handles: Vec<AnyElement> = junctions
                 .into_iter()
                 .enumerate()
-                .map(|(i, (p, j))| {
+                .map(|(_, (p, j))| {
                     const HANDLE: f32 = 13.0;
+                    let keys: Vec<String> = j.vs.iter().chain(j.hs.iter()).map(divider_key).collect();
                     div()
-                        .id(("junction", i))
+                        .id(SharedString::from(format!("junction-{}", junction_id(&j))))
                         .absolute()
                         .left(p.x - origin.x - px(HANDLE / 2.0))
                         .top(p.y - origin.y - px(HANDLE / 2.0))
                         .size(px(HANDLE))
-                        .rounded(px(3.))
                         .occlude()
                         .cursor_move()
-                        .hover(|d| d.bg(theme.primary))
+                        // No mark of its own: the borders that meet here light up.
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.hot_dividers = keys.clone();
+                                cx.notify();
+                            } else if !cx.has_active_drag() && !this.hot_dividers.is_empty() {
+                                this.hot_dividers.clear();
+                                cx.notify();
+                            }
+                        }))
                         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Drag to move the borders that meet here").build(window, cx))
                         .on_drag(j, |_, _, _, cx| cx.new(|_| EmptyGhost))
                         .into_any_element()
@@ -2355,6 +2390,11 @@ impl Render for TailApp {
                 .children(floats)
                 .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<FloatDrag>, _, cx| this.drag_float(ev, cx)))
                 .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<JunctionDrag>, _, cx| this.drag_junction(ev, cx)))
+                // The lit borders go dark when the drag ends (the mouse may be elsewhere by then).
+                .on_drop(cx.listener(|this, _: &JunctionDrag, _, cx| {
+                    this.hot_dividers.clear();
+                    cx.notify();
+                }))
                 .into_any_element()
         };
 
