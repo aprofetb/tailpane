@@ -94,6 +94,14 @@ const DIVIDER: f32 = 5.0;
 const SNAP: f32 = 8.0;
 const FLOAT_MIN_H: f32 = 120.0;
 
+/// A junction where horizontal and vertical dividers meet: dragging it moves
+/// all of them (the vertical ones sideways, the horizontal ones up/down).
+#[derive(Clone)]
+pub struct JunctionDrag {
+    vs: Vec<DividerDrag>,
+    hs: Vec<DividerDrag>,
+}
+
 /// A divider between two children of a split.
 #[derive(Clone)]
 pub struct DividerDrag {
@@ -162,7 +170,11 @@ pub struct TailApp {
     leaving: bool,
     /// Screen bounds of each split divider (last frame), so a click on a
     /// divider knows how far along it was.
-    divider_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, (Bounds<Pixels>, Vec<usize>)>>>,
+    divider_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, (Bounds<Pixels>, Vec<usize>, usize)>>>,
+    /// Screen bounds of each split (by tree path), for moving its dividers.
+    split_bounds: std::rc::Rc<std::cell::RefCell<HashMap<Vec<usize>, Bounds<Pixels>>>>,
+    /// Top-left of the grid area (junction handles are placed relative to it).
+    grid_origin: std::rc::Rc<std::cell::Cell<Point<Pixels>>>,
     /// Focus of the whole view: keyboard shortcuts and menu actions reach
     /// the app's handlers only from inside it (see `keep_focus`).
     focus: FocusHandle,
@@ -252,6 +264,8 @@ impl TailApp {
             leaving: false,
             focus: cx.focus_handle(),
             divider_bounds: Default::default(),
+            split_bounds: Default::default(),
+            grid_origin: Default::default(),
             _tasks: tasks,
             _subs: subs,
         };
@@ -647,15 +661,15 @@ impl TailApp {
     /// The centre of the nearest parallel divider within `SNAP` of `pos`
     /// (window coordinates), ignoring the dragged one and the dividers that
     /// move with it (inside the two panes being resized).
-    fn snap_target(&self, d: &DividerDrag, pos: f32, row: bool) -> Option<f32> {
-        let me = format!("div-{:?}-{}", d.path, d.ix + 1);
-        let moving = |owner: &[usize]| owner.len() > d.path.len() && owner.starts_with(&d.path) && (owner[d.path.len()] == d.ix || owner[d.path.len()] == d.ix + 1);
+    fn snap_target(&self, dragged: &[DividerDrag], pos: f32, row: bool) -> Option<f32> {
+        let mine: Vec<String> = dragged.iter().map(|d| format!("div-{:?}-{}", d.path, d.ix + 1)).collect();
+        let moving = |owner: &[usize]| dragged.iter().any(|d| owner.len() > d.path.len() && owner.starts_with(&d.path) && (owner[d.path.len()] == d.ix || owner[d.path.len()] == d.ix + 1));
         let map = self.divider_bounds.borrow();
         let mut best: Option<(f32, f32)> = None;
-        for (key, (b, owner)) in map.iter() {
+        for (key, (b, owner, _)) in map.iter() {
             // Dividers of a row split are vertical (taller than wide).
             let vertical = b.size.height > b.size.width;
-            if *key == me || vertical != row || moving(owner) {
+            if mine.contains(key) || vertical != row || moving(owner) {
                 continue;
             }
             let c = if row { f32::from(b.origin.x) + f32::from(b.size.width) / 2.0 } else { f32::from(b.origin.y) + f32::from(b.size.height) / 2.0 };
@@ -665,6 +679,96 @@ impl TailApp {
             }
         }
         best.map(|(_, c)| c)
+    }
+
+    /// Puts divider `d`'s centre at `target` (window coordinate along the
+    /// split's axis), keeping both neighbours at least 5% (or half the pair).
+    /// Returns whether the sizes changed.
+    fn move_divider(&mut self, d: &DividerDrag, target: f32, row: bool) -> bool {
+        let Some(b) = self.split_bounds.borrow().get(&d.path).copied() else { return false };
+        let Some(LayoutNode::Split { sizes, .. }) = node_at(&self.ws.layout, &d.path) else { return false };
+        let n = sizes.len();
+        if d.ix + 1 >= n {
+            return false;
+        }
+        let (origin, len) = if row { (b.origin.x, b.size.width) } else { (b.origin.y, b.size.height) };
+        // Panes get `fraction x (length - dividers)`; this divider's centre is
+        // after panes 0..=ix and ix dividers, plus half its width.
+        let avail = (f32::from(len) - (n - 1) as f32 * DIVIDER).max(1.0);
+        let frac = ((target - f32::from(origin) - d.ix as f32 * DIVIDER - DIVIDER / 2.0) / avail).clamp(0.0, 1.0);
+        let mut s = sizes.clone();
+        let before: f32 = s[..d.ix].iter().sum();
+        let pair = s[d.ix] + s[d.ix + 1];
+        let min = 0.05f32.min(pair / 2.0);
+        let a = (frac - before).clamp(min, (pair - min).max(min));
+        if (a - s[d.ix]).abs() < 1e-6 {
+            return false;
+        }
+        s[d.ix] = a;
+        s[d.ix + 1] = pair - a;
+        self.ws.layout.set_sizes_at(&d.path, &s);
+        true
+    }
+
+    /// Points where vertical and horizontal dividers meet (T or cross), with
+    /// the dividers at each, from the last drawn frame.
+    fn junctions(&self) -> Vec<(Point<Pixels>, JunctionDrag)> {
+        let map = self.divider_bounds.borrow();
+        let tol = px(2.);
+        let mut out: Vec<(Point<Pixels>, JunctionDrag)> = Vec::new();
+        let vertical: Vec<_> = map.values().filter(|e| e.0.size.height > e.0.size.width).collect();
+        let horizontal: Vec<_> = map.values().filter(|e| e.0.size.height <= e.0.size.width).collect();
+        for (vb, vpath, vix) in &vertical {
+            for (hb, hpath, hix) in &horizontal {
+                let touch = hb.origin.x <= vb.origin.x + vb.size.width + tol
+                    && hb.origin.x + hb.size.width >= vb.origin.x - tol
+                    && vb.origin.y <= hb.origin.y + hb.size.height + tol
+                    && vb.origin.y + vb.size.height >= hb.origin.y - tol;
+                if !touch {
+                    continue;
+                }
+                let p = point(vb.origin.x + vb.size.width / 2.0, hb.origin.y + hb.size.height / 2.0);
+                let v = DividerDrag { path: vpath.clone(), ix: *vix };
+                let h = DividerDrag { path: hpath.clone(), ix: *hix };
+                let near = |q: Point<Pixels>| (q.x - p.x).abs() < px(4.) && (q.y - p.y).abs() < px(4.);
+                match out.iter_mut().find(|(q, _)| near(*q)) {
+                    Some((_, j)) => {
+                        if !j.vs.iter().any(|x| x.path == v.path && x.ix == v.ix) {
+                            j.vs.push(v);
+                        }
+                        if !j.hs.iter().any(|x| x.path == h.path && x.ix == h.ix) {
+                            j.hs.push(h);
+                        }
+                    }
+                    None => out.push((p, JunctionDrag { vs: vec![v], hs: vec![h] })),
+                }
+            }
+        }
+        out
+    }
+
+    /// Moves all dividers of a junction with the mouse (snapping like single
+    /// dividers; Alt places freely).
+    fn drag_junction(&mut self, ev: &DragMoveEvent<JunctionDrag>, cx: &mut Context<Self>) {
+        let j = ev.drag(cx).clone();
+        let all: Vec<DividerDrag> = j.vs.iter().chain(j.hs.iter()).cloned().collect();
+        let mut x = f32::from(ev.event.position.x);
+        let mut y = f32::from(ev.event.position.y);
+        if !ev.event.modifiers.alt {
+            x = self.snap_target(&all, x, true).unwrap_or(x);
+            y = self.snap_target(&all, y, false).unwrap_or(y);
+        }
+        let mut changed = false;
+        for v in &j.vs {
+            changed |= self.move_divider(v, x, true);
+        }
+        for h in &j.hs {
+            changed |= self.move_divider(h, y, false);
+        }
+        if changed {
+            self.schedule_save(cx);
+            cx.notify();
+        }
     }
 
     /// How far along a divider (0..1) a point is; the dividers of a row
@@ -1636,7 +1740,7 @@ impl TailApp {
                                 .child(
                                     canvas(
                                         move |bounds, _, _| {
-                                            record.borrow_mut().insert(key.clone(), (bounds, owner.clone()));
+                                            record.borrow_mut().insert(key.clone(), (bounds, owner.clone(), ix));
                                         },
                                         |_, _, _, _| {},
                                     )
@@ -1670,49 +1774,41 @@ impl TailApp {
                     items.push(div().when(row, |d| d.w(relative(*f)).h_full()).when(!row, |d| d.h(relative(*f)).w_full()).flex_shrink_1().min_w_0().min_h_0().overflow_hidden().child(child).into_any_element());
                 }
                 let my_path = path.clone();
-                let n = sizes.len();
+                let record = self.split_bounds.clone();
+                let rec_path = path.clone();
                 div()
                     .id(SharedString::from(format!("split-{path:?}")))
+                    .relative()
                     .size_full()
                     .flex()
                     .when(row, |d| d.flex_row())
                     .when(!row, |d| d.flex_col())
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                record.borrow_mut().insert(rec_path.clone(), bounds);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     .children(items)
                     .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DividerDrag>, _, cx| {
                         let d = ev.drag(cx).clone();
                         if d.path != my_path {
                             return;
                         }
-                        let (pos, origin, len) = if row {
-                            (ev.event.position.x, ev.bounds.origin.x, ev.bounds.size.width)
-                        } else {
-                            (ev.event.position.y, ev.bounds.origin.y, ev.bounds.size.height)
-                        };
+                        let pos = if row { ev.event.position.x } else { ev.event.position.y };
                         // The divider's centre follows the mouse, or snaps to a
                         // parallel divider nearby (hold Alt to place freely).
                         let mut target = f32::from(pos);
                         if !ev.event.modifiers.alt
-                            && let Some(c) = this.snap_target(&d, target, row)
+                            && let Some(c) = this.snap_target(std::slice::from_ref(&d), target, row)
                         {
                             target = c;
                         }
-                        // Panes get `fraction x (length - dividers)`; this divider's
-                        // centre is after panes 0..=ix and ix dividers, plus half its width.
-                        let avail = (f32::from(len) - (n - 1) as f32 * DIVIDER).max(1.0);
-                        let frac = ((target - f32::from(origin) - d.ix as f32 * DIVIDER - DIVIDER / 2.0) / avail).clamp(0.0, 1.0);
-                        if let Some(LayoutNode::Split { sizes, .. }) = node_at(&this.ws.layout, &my_path) {
-                            let mut s = sizes.clone();
-                            if s.len() != n {
-                                return;
-                            }
-                            let before: f32 = s[..d.ix].iter().sum();
-                            let pair = s[d.ix] + s[d.ix + 1];
-                            // Keep both panes at least 5% (or half the pair if it is smaller).
-                            let min = 0.05f32.min(pair / 2.0);
-                            let a = (frac - before).clamp(min, (pair - min).max(min));
-                            s[d.ix] = a;
-                            s[d.ix + 1] = pair - a;
-                            this.ws.layout.set_sizes_at(&my_path, &s);
+                        if this.move_divider(&d, target, row) {
                             this.schedule_save(cx);
                             cx.notify();
                         }
@@ -2210,8 +2306,11 @@ impl Render for TailApp {
         let show_status = self.settings(cx).show_status_bar;
         let dragging_tab = cx.has_active_drag();
         let layout = self.ws.layout.clone();
-        // Dividers record their bounds while drawing; drop the old layout's.
+        // Junction handles come from the last frame's divider positions.
+        let junctions = if self.show_settings { Vec::new() } else { self.junctions() };
+        // Dividers and splits record their bounds while drawing; drop the old layout's.
         self.divider_bounds.borrow_mut().clear();
+        self.split_bounds.borrow_mut().clear();
         let grid = self.render_node(&layout, vec![], cx);
         let edges = if dragging_tab { self.render_edge_zones(cx) } else { vec![] };
 
@@ -2220,6 +2319,28 @@ impl Render for TailApp {
         } else {
             let viewport = window.viewport_size();
             let floats: Vec<AnyElement> = self.ws.floats.clone().iter().filter_map(|f| self.render_float(f, viewport, cx)).collect();
+            let origin = self.grid_origin.get();
+            let handles: Vec<AnyElement> = junctions
+                .into_iter()
+                .enumerate()
+                .map(|(i, (p, j))| {
+                    const HANDLE: f32 = 13.0;
+                    div()
+                        .id(("junction", i))
+                        .absolute()
+                        .left(p.x - origin.x - px(HANDLE / 2.0))
+                        .top(p.y - origin.y - px(HANDLE / 2.0))
+                        .size(px(HANDLE))
+                        .rounded(px(3.))
+                        .occlude()
+                        .cursor_move()
+                        .hover(|d| d.bg(theme.primary))
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Drag to move the borders that meet here").build(window, cx))
+                        .on_drag(j, |_, _, _, cx| cx.new(|_| EmptyGhost))
+                        .into_any_element()
+                })
+                .collect();
+            let record_origin = self.grid_origin.clone();
             div()
                 .id("grid-area")
                 .relative()
@@ -2227,10 +2348,13 @@ impl Render for TailApp {
                 .min_w_0()
                 .h_full()
                 .p_1()
+                .child(canvas(move |bounds, _, _| record_origin.set(bounds.origin), |_, _, _, _| {}).absolute().size_full())
                 .child(grid)
+                .children(handles)
                 .children(edges)
                 .children(floats)
                 .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<FloatDrag>, _, cx| this.drag_float(ev, cx)))
+                .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<JunctionDrag>, _, cx| this.drag_junction(ev, cx)))
                 .into_any_element()
         };
 

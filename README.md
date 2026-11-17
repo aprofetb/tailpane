@@ -8,7 +8,8 @@ A fast log tail viewer for Windows 11.
 - A grid of panes shows several logs at once. Build it by dragging tabs (or pane headers) onto a pane:
   the outer quarter of each side splits, the middle replaces or swaps; the grid edges add full-width or
   full-height panes. A preview shows where it will land. Dividers are draggable and snap to other
-  dividers within 8 px so rows and columns line up (hold Alt to place freely); middle-click (or
+  dividers within 8 px so rows and columns line up (hold Alt to place freely); drag the point where
+  horizontal and vertical dividers meet to move them together; middle-click (or
   Ctrl+click) a divider to merge the two panes beside it (an empty pane just gives up its space; if
   both show a log you choose which one stays). On a divider between two rows of panes (or two
   columns), click where it runs between the two panes to merge: they become one tall (or wide) pane
