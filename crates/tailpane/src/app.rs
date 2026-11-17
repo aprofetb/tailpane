@@ -1702,26 +1702,23 @@ impl TailApp {
                             })
                             .child(Button::new("tabpos").ghost().small().icon(if top_tabs { IconName::PanelLeft } else { IconName::PanelBottom }).tooltip(if top_tabs { crate::actions::tip("Show tabs on the left", "ToggleTabPosition", cx) } else { crate::actions::tip("Show tabs on top", "ToggleTabPosition", cx) }).on_click(cx.listener(|_, _, _, cx| toggle_tab_position(cx))))
                             .child({
-                                // Click: light/dark. Right-click: every installed theme.
+                                // A dropdown like the Grid menu: every installed theme.
                                 let me = cx.entity().downgrade();
-                                div()
-                                    .id("theme-wrap")
-                                    .child(Button::new("theme").ghost().small().icon(if dark { IconName::Sun } else { IconName::Moon }).tooltip(crate::actions::tip("Toggle light/dark (right-click: all themes)", "ToggleTheme", cx)).on_click(cx.listener(|_, _, _, cx| toggle_theme(cx))))
-                                    .context_menu(move |menu, _, cx| {
-                                        let current = cx.global::<UiConfig>().settings.theme.clone();
-                                        let mut m = menu.label("Theme");
-                                        for (key, label) in crate::theme::choices(cx) {
-                                            let k = key.to_string();
-                                            m = m.item(PopupMenuItem::new(label).checked(current == k).on_click(move |_, _, cx| {
-                                                let k = k.clone();
-                                                cx.update_global::<UiConfig, _>(|c, _| c.settings.theme = k);
-                                            }));
-                                        }
-                                        let me = me.clone();
-                                        m.separator().item(PopupMenuItem::new("Theme editor…").on_click(move |_, window, cx| {
-                                            let _ = me.update(cx, |this, cx| this.open_settings_section("Themes", window, cx));
-                                        }))
-                                    })
+                                Button::new("theme").ghost().small().icon(if dark { IconName::Sun } else { IconName::Moon }).tooltip("Theme").dropdown_menu(move |menu, _, cx| {
+                                    let current = cx.global::<UiConfig>().settings.theme.clone();
+                                    let mut m = menu.label("Theme");
+                                    for (key, label) in crate::theme::choices(cx) {
+                                        let k = key.to_string();
+                                        m = m.item(PopupMenuItem::new(label).checked(current == k).on_click(move |_, _, cx| {
+                                            let k = k.clone();
+                                            cx.update_global::<UiConfig, _>(|c, _| c.settings.theme = k);
+                                        }));
+                                    }
+                                    let me = me.clone();
+                                    m.separator().item(PopupMenuItem::new("Theme editor…").on_click(move |_, window, cx| {
+                                        let _ = me.update(cx, |this, cx| this.open_settings_section("Themes", window, cx));
+                                    }))
+                                })
                             })
                             .child(Button::new("settings").ghost().small().icon(IconName::Settings).tooltip(crate::actions::tip("Settings", "OpenSettings", cx)).on_click(cx.listener(|this, _, w, cx| this.toggle_settings(w, cx)))),
                     ),
