@@ -24,7 +24,8 @@ A fast log tail viewer for Windows 11.
 - Remote logs over SSH: host profiles (password or key file, secrets in Windows Credential Manager),
   command snippets with `{placeholders}`, host-key check, automatic reconnect.
 - Local command tabs (output of any command, e.g. `kubectl logs -f`).
-- Light, Dark and Dim (soft dark) themes, follow-system, and extra themes as JSON files.
+- Light, Dark and Dim (soft dark) themes, follow-system, and extra themes as JSON files. The title
+  bar's light/dark button toggles; right-click it to pick any theme.
 - Theme editor (Settings › Themes): start from any theme, change colours with a live preview, save.
 - Import/Export (Settings › Import / Export): one `.tailpane` file with settings, hosts, workspaces,
   host keys and themes; SSH passwords optionally included, encrypted with an export password.

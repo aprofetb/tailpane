@@ -13,6 +13,8 @@
 - Where horizontal and vertical borders meet, drag the junction to move them all at once (the
   borders that meet there light up on hover and while dragging; snapping and Alt work as for single
   borders).
+- Right-click the light/dark button in the title bar to pick any installed theme (or open the theme
+  editor).
 - Fix: dragging a scrollbar (horizontal or vertical) also selected the line under it.
 - Fix: if another program (e.g. antivirus) briefly had a settings, workspace or hosts file open, it
   was read as missing and Tailpane started with defaults, which the next save would write over the
