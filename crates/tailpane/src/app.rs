@@ -1550,6 +1550,8 @@ impl TailApp {
             .id("ws-menu-wrap")
             .occlude()
             .flex_none()
+            // Space between "Tailpane" and the workspace dot.
+            .ml_3()
             .items_center()
             .gap_1()
             .child(div().size(px(8.)).rounded_full().bg(accent.unwrap_or(theme.muted_foreground.opacity(0.5))))
