@@ -5,7 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tail_app::remote::{AuthMethod, render_template};
+use tail_app::remote::{AuthMethod, render_template_readable};
 use tail_app::{Session, SessionId, SourceSpec};
 use tail_core::Snapshot;
 
@@ -187,8 +187,8 @@ impl Render for InfoView {
                 if !ps.is_empty() {
                     rows.push(row("Parameters", ps.join("\n"), false, true, cx));
                 }
-                rows.push(row("Command run", render_template(template, params), true, true, cx));
-                rows.push(row("On reconnect", render_template(template, &tail_ssh::reconnect_params(params)), true, true, cx));
+                rows.push(row("Command run", render_template_readable(template, params), true, true, cx));
+                rows.push(row("On reconnect", render_template_readable(template, &tail_ssh::reconnect_params(params)), true, true, cx));
                 rows.push(row("Output buffer", format!("up to {} MB on disk (oldest half dropped when full)", d.spool_cap_mb), false, false, cx));
             }
             SourceSpec::Command { command_line } => {

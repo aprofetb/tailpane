@@ -160,7 +160,7 @@ impl Session {
         match &self.spec {
             SourceSpec::File { path } => path.display().to_string(),
             SourceSpec::Rotating { folder, pattern } => format!("{} (newest file in name order)", folder.join(pattern).display()),
-            SourceSpec::Ssh { template, params, .. } => crate::remote::render_template(template, params),
+            SourceSpec::Ssh { template, params, .. } => crate::remote::render_template_readable(template, params),
             SourceSpec::Command { command_line } => command_line.clone(),
         }
     }
@@ -277,6 +277,11 @@ impl Workspace {
     }
 
     pub fn repair(&mut self) {
+        for s in &mut self.sessions {
+            if let SourceSpec::Ssh { template, .. } = &mut s.spec {
+                crate::remote::upgrade_template(template);
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         self.sessions.retain(|s| seen.insert(s.id.clone()));
         self.layout.repair(&self.sessions);

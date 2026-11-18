@@ -163,10 +163,19 @@ Built-in snippets (editable in Settings › Remote):
   matching file in name order (not by "last modified", which Windows does not keep current while the
   logger has the file open) and moves to the next file when it appears: the tab starts over with a
   "now catalina.2026-11-19.log" line. After a reconnect (e.g. when the PC wakes up) the tab also
-  starts over, with the last `{tail}` lines of the newest file. Works in a local command tab too.
+  starts over, with the last `{tail}` lines of the newest file. Works whichever shell the SSH server
+  runs commands with (cmd or PowerShell), and in a local command tab too.
 - POSIX: `tail -n {lines} -F '{path}'`, plus `journalctl -f` and `docker logs -f`.
 
 New built-in snippets are added once to an existing list; a built-in snippet you delete stays deleted.
+
+A snippet can hold a PowerShell script in a `{script: ...}` block, e.g.
+`powershell.exe -NoProfile -Command {script: $d='{folder}'; Get-ChildItem $d}`. The script, with its
+placeholders filled in, is sent base64-encoded and decoded on the server, so the server's shell
+cannot change it: `$` and quotes need no escaping, whether the SSH server runs commands with cmd or
+PowerShell. (A plain `-Command "..."` breaks on a server whose shell is PowerShell, which expands every
+`$name` inside the double quotes before `powershell.exe` sees them.) The braces inside must balance.
+The "Will run" preview and the session info show the script readable.
 
 Any command can clear its tab by printing `ESC ] tailpane;reset;NAME BEL` (NAME optional, shown in a
 marker line); the rotating snippet uses this when it moves to the next file.

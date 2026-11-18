@@ -24,7 +24,11 @@ New:
   the last matching file in name order and moves to the next one when it appears; the tab starts over
   with a "now <file>" line. After a reconnect (e.g. the PC woke up) the tab starts over with the last
   `{tail}` lines of the newest file, so it never stays on yesterday's file. Existing snippet lists get
-  it once (a built-in snippet you delete stays deleted).
+  it once (a built-in snippet you delete stays deleted). It works whichever shell the SSH server runs
+  commands with: the first version of this snippet failed with parse errors on servers whose shell is
+  PowerShell; snippet lists and tabs made with it are upgraded automatically.
+- Snippets can hold a PowerShell script in a `{script: ...}` block: it is sent base64-encoded, so `$`
+  and quotes in it need no escaping for the server's shell (cmd or PowerShell).
 - Commands (SSH or local) can clear their tab by printing `ESC ] tailpane;reset;NAME BEL`.
 - + menu: Restart tabs on screen, Restart all tabs (no keys by default; assign them in Settings ›
   Keyboard shortcuts).

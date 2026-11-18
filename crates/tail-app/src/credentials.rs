@@ -100,10 +100,14 @@ mod tests {
         if !super::usable_in_tests() {
             return;
         }
-        let target = format!("Tailpane/test/{}", crate::session::new_id());
-        super::store(&target, "me", "pä$$wörd").unwrap();
-        assert_eq!(super::load(&target).unwrap().as_deref(), Some("pä$$wörd"));
-        super::delete(&target).unwrap();
-        assert_eq!(super::load(&target).unwrap(), None);
+        // Runs one at a time with the other tests that use Credential Manager:
+        // a write could get lost while this test deleted its own entry.
+        crate::with_test_home(|_| {
+            let target = format!("Tailpane/test/{}", crate::session::new_id());
+            super::store(&target, "me", "pä$$wörd").unwrap();
+            assert_eq!(super::load(&target).unwrap().as_deref(), Some("pä$$wörd"));
+            super::delete(&target).unwrap();
+            assert_eq!(super::load(&target).unwrap(), None);
+        });
     }
 }

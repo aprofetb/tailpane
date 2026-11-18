@@ -69,27 +69,87 @@ pub fn placeholders(template: &str) -> Vec<String> {
     let mut rest = template;
     while let Some(start) = rest.find('{') {
         let after = &rest[start + 1..];
-        let Some(end) = after.find('}') else { break };
-        let name = &after[..end];
-        if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !out.iter().any(|n| n == name) {
+        let len = after.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(after.len());
+        let name = &after[..len];
+        if !name.is_empty() && after[len..].starts_with('}') && !out.iter().any(|n| n == name) {
             out.push(name.to_string());
         }
-        rest = &after[end + 1..];
+        rest = after;
     }
     out
+}
+
+/// Start of a template block holding a PowerShell script: `{script: ...}`.
+/// The script (placeholders filled in) is sent base64-encoded and decoded on
+/// the server, so whatever shell the SSH server runs commands with (cmd,
+/// PowerShell, a POSIX shell) passes it unchanged: `$` and quotes in it need
+/// no escaping. Its braces must balance.
+pub const SCRIPT_BLOCK: &str = "{script:";
+
+/// Length of the `{...}` block at the start of `s`, if its braces balance.
+fn block_len(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The argument that runs `script` in `powershell.exe -Command`: only
+/// base64 inside, nothing a shell would expand or unquote.
+fn encoded_script(script: &str) -> String {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
+    format!(r#""Invoke-Expression ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))""#)
 }
 
 /// Replaces `{name}` with values in one pass (a value containing `{x}` is
 /// not expanded again). Unknown placeholders are left as typed. A value that
 /// sits inside single quotes in the template has its own single quotes
 /// escaped for the shell: `''` for PowerShell, `'\''` for POSIX shells.
+/// `{script: ...}` blocks are encoded (see [`SCRIPT_BLOCK`]).
 pub fn render_template(template: &str, params: &HashMap<String, String>) -> String {
     let lower = template.to_ascii_lowercase();
-    let powershell = lower.contains("powershell") || lower.contains("pwsh");
+    render(template, params, lower.contains("powershell") || lower.contains("pwsh"), true)
+}
+
+/// Like [`render_template`], but `{script: ...}` blocks show their script
+/// (placeholders filled in) instead of the encoded form: for previews.
+pub fn render_template_readable(template: &str, params: &HashMap<String, String>) -> String {
+    let lower = template.to_ascii_lowercase();
+    render(template, params, lower.contains("powershell") || lower.contains("pwsh"), false)
+}
+
+fn render(template: &str, params: &HashMap<String, String>, powershell: bool, encode: bool) -> String {
     let mut out = String::with_capacity(template.len() + 32);
     let mut in_single = false;
     let mut rest = template;
     while let Some(c) = rest.chars().next() {
+        if !in_single
+            && rest.starts_with(SCRIPT_BLOCK)
+            && let Some(len) = block_len(rest)
+        {
+            let script = render(rest[SCRIPT_BLOCK.len()..len - 1].trim(), params, true, encode);
+            if encode {
+                out.push_str(&encoded_script(&script));
+            } else {
+                out.push_str(SCRIPT_BLOCK);
+                out.push(' ');
+                out.push_str(&script);
+                out.push('}');
+            }
+            rest = &rest[len..];
+            continue;
+        }
         if c == '{'
             && let Some(end) = rest[1..].find('}')
         {
@@ -116,6 +176,22 @@ pub fn render_template(template: &str, params: &HashMap<String, String>) -> Stri
 /// Id of the preset that follows rotating logs on a Windows host.
 pub const ROTATING_PS: &str = "ps-rotating";
 
+/// The rotating preset as first shipped: it broke when the SSH server runs
+/// commands with PowerShell (which expanded the script's `$` variables).
+const ROTATING_PS_V1: &str = r#"powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d='{folder}'; $p='{pattern}'; $n=[int]'{tail}'; $o=[Console]::Out; $cur=''; $fs=$null; $rd=$null; $part=''; $k=0; $said=$false; while($true){ if($k % 2 -eq 0){ $f=Get-ChildItem -LiteralPath $d -Filter $p -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $p } | Sort-Object { [regex]::Replace($_.Name.ToLower(),'\d+',{ $args[0].Value.PadLeft(20,'0') }) } | Select-Object -Last 1; if($f -and $f.FullName -ne $cur){ if($rd){ $rd.Dispose() }; $first=($cur -eq ''); $cur=$f.FullName; $o.Write([char]27+']tailpane;reset;'+$f.Name+[char]7+[char]10); $fs=[IO.File]::Open($cur,'Open','Read','ReadWrite,Delete'); $len=$fs.Length; $rd=New-Object IO.StreamReader($fs,[Text.Encoding]::Default,$true); $part=''; if($first){ if($n -gt 0){ Get-Content -LiteralPath $cur -Tail $n | ForEach-Object { $o.WriteLine($_) } }; $fs.Position=$len; $rd.DiscardBufferedData() } } elseif(-not $f -and -not $cur -and -not $said){ $o.WriteLine('waiting for a file matching '+$p+' in '+$d); $said=$true } }; $k++; if($rd){ if($fs.Length -lt $fs.Position){ $fs.Position=0; $rd.DiscardBufferedData(); $part='' }; $t=$rd.ReadToEnd(); if($t){ $t=$part+$t; $i=$t.LastIndexOf([char]10); if($i -ge 0){ $o.Write($t.Substring(0,$i+1)); $part=$t.Substring($i+1) } else { $part=$t } } }; Start-Sleep -Milliseconds 500 }""#;
+
+/// Upgrades a template that is a known broken version of a preset (in a
+/// snippet list or a saved tab). Returns whether it changed.
+pub fn upgrade_template(t: &mut String) -> bool {
+    if t.as_str() == ROTATING_PS_V1
+        && let Some(s) = preset_snippets().into_iter().find(|s| s.id == ROTATING_PS)
+    {
+        *t = s.template;
+        return true;
+    }
+    false
+}
+
 /// Presets of the first versions: hosts files without `seen_presets` have seen these.
 fn first_presets() -> Vec<String> {
     ["ps-get-content", "posix-tail", "journalctl", "docker-logs"].map(String::from).to_vec()
@@ -134,7 +210,7 @@ pub fn preset_snippets() -> Vec<Snippet> {
         s(
             ROTATING_PS,
             "PowerShell: newest file matching a pattern (follows rotation)",
-            r#"powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d='{folder}'; $p='{pattern}'; $n=[int]'{tail}'; $o=[Console]::Out; $cur=''; $fs=$null; $rd=$null; $part=''; $k=0; $said=$false; while($true){ if($k % 2 -eq 0){ $f=Get-ChildItem -LiteralPath $d -Filter $p -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $p } | Sort-Object { [regex]::Replace($_.Name.ToLower(),'\d+',{ $args[0].Value.PadLeft(20,'0') }) } | Select-Object -Last 1; if($f -and $f.FullName -ne $cur){ if($rd){ $rd.Dispose() }; $first=($cur -eq ''); $cur=$f.FullName; $o.Write([char]27+']tailpane;reset;'+$f.Name+[char]7+[char]10); $fs=[IO.File]::Open($cur,'Open','Read','ReadWrite,Delete'); $len=$fs.Length; $rd=New-Object IO.StreamReader($fs,[Text.Encoding]::Default,$true); $part=''; if($first){ if($n -gt 0){ Get-Content -LiteralPath $cur -Tail $n | ForEach-Object { $o.WriteLine($_) } }; $fs.Position=$len; $rd.DiscardBufferedData() } } elseif(-not $f -and -not $cur -and -not $said){ $o.WriteLine('waiting for a file matching '+$p+' in '+$d); $said=$true } }; $k++; if($rd){ if($fs.Length -lt $fs.Position){ $fs.Position=0; $rd.DiscardBufferedData(); $part='' }; $t=$rd.ReadToEnd(); if($t){ $t=$part+$t; $i=$t.LastIndexOf([char]10); if($i -ge 0){ $o.Write($t.Substring(0,$i+1)); $part=$t.Substring($i+1) } else { $part=$t } } }; Start-Sleep -Milliseconds 500 }""#,
+            r#"powershell.exe -NoLogo -NoProfile -NonInteractive -Command {script: [Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; $d='{folder}'; $p='{pattern}'; $n=[int]'{tail}'; $o=[Console]::Out; $cur=''; $fs=$null; $rd=$null; $part=''; $k=0; $said=''; while($true){ try { if($k % 2 -eq 0){ $f=Get-ChildItem -LiteralPath $d -Filter $p -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $p } | Sort-Object { [regex]::Replace($_.Name.ToLower(),'\d+',{ $args[0].Value.PadLeft(20,'0') }) } | Select-Object -Last 1; if($f -and $f.FullName -ne $cur){ if($rd){ $rd.Dispose(); $rd=$null }; $first=($cur -eq ''); $cur=$f.FullName; $fs=[IO.File]::Open($cur,'Open','Read','ReadWrite,Delete'); $len=$fs.Length; $rd=New-Object IO.StreamReader($fs,[Text.Encoding]::Default,$true); $part=''; $said=''; $o.Write([char]27+']tailpane;reset;'+$f.Name+[char]7+[char]10); if($first -and $n -gt 0){ Get-Content -LiteralPath $cur -Tail $n | ForEach-Object { $o.WriteLine($_) } }; if($first){ $fs.Position=$len; $rd.DiscardBufferedData() } } elseif(-not $f -and -not $cur -and -not $said){ $said='waiting for a file matching '+$p+' in '+$d; $o.WriteLine($said) } }; if($rd){ if($fs.Length -lt $fs.Position){ $fs.Position=0; $rd.DiscardBufferedData(); $part='' }; $t=$rd.ReadToEnd(); if($t){ $t=$part+$t; $i=$t.LastIndexOf([char]10); if($i -ge 0){ $o.Write($t.Substring(0,$i+1)); $part=$t.Substring($i+1) } else { $part=$t } } } } catch { $m='error: '+$_.Exception.Message; if($m -ne $said){ $o.WriteLine($m); $said=$m }; if($rd){ $rd.Dispose() }; $rd=$null; $cur='' }; $k++; Start-Sleep -Milliseconds 500 }}"#,
             "Windows host. For logs whose name changes (catalina.2026-11-18.log): follows the last file, in name order, \
              matching {pattern} in {folder}, and switches to the next one when it appears (the tab starts over). \
              After a reconnect (e.g. the PC woke up) the tab also starts over with the last {tail} lines of the newest file.",
@@ -171,8 +247,12 @@ impl HostsFile {
         h
     }
 
-    /// Adds presets that came with a newer version (once each).
+    /// Adds presets that came with a newer version (once each) and upgrades
+    /// known broken versions of presets.
     pub fn add_new_presets(&mut self) {
+        for s in &mut self.snippets {
+            upgrade_template(&mut s.template);
+        }
         for p in preset_snippets() {
             if self.seen_presets.contains(&p.id) {
                 continue;
@@ -220,8 +300,40 @@ mod tests {
         let s = preset_snippets().into_iter().find(|s| s.id == ROTATING_PS).unwrap();
         assert_eq!(s.placeholders(), ["folder", "pattern", "tail"]);
         let p: HashMap<String, String> = [("folder".into(), r"C:\tomee's logs".into()), ("pattern".into(), "catalina.*.log".into()), ("tail".into(), "300".into())].into();
+        let shown = render_template_readable(&s.template, &p);
+        assert!(shown.contains(r"$d='C:\tomee''s logs'; $p='catalina.*.log'; $n=[int]'300';"), "{shown}");
+        // Sent encoded: nothing a cmd or PowerShell login shell would expand.
         let cmd = render_template(&s.template, &p);
-        assert!(cmd.contains(r"$d='C:\tomee''s logs'; $p='catalina.*.log'; $n=[int]'300';"), "{cmd}");
+        assert!(!cmd.contains('$') && cmd.matches('"').count() == 2, "{cmd}");
+    }
+
+    #[test]
+    fn script_blocks_are_sent_encoded() {
+        use base64::Engine as _;
+        let t = r#"powershell.exe -Command {script: $d='{folder}'; if($d){ "in $d" }} # {folder}"#;
+        assert_eq!(placeholders(t), ["folder"]);
+        let p: HashMap<String, String> = [("folder".into(), r"C:\it's".into())].into();
+        let script = r#"$d='C:\it''s'; if($d){ "in $d" }"#;
+        assert_eq!(render_template_readable(t, &p), format!("powershell.exe -Command {{script: {script}}} # C:\\it's"));
+        let cmd = render_template(t, &p);
+        let b64 = cmd.split('\'').nth(1).unwrap();
+        assert_eq!(String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap(), script);
+        assert!(cmd.starts_with(r#"powershell.exe -Command "Invoke-Expression ("#) && cmd.ends_with(r#"')))" # C:\it's"#), "{cmd}");
+        // Unbalanced braces: left as typed.
+        assert_eq!(render_template("x {script: {", &p), "x {script: {");
+    }
+
+    #[test]
+    fn broken_rotating_preset_is_upgraded() {
+        let mut old: HostsFile = serde_json::from_str(r#"{"hosts":[],"snippets":[],"seen_presets":[]}"#).unwrap();
+        old.snippets.push(Snippet { id: ROTATING_PS.into(), name: "mine".into(), template: ROTATING_PS_V1.into(), description: String::new() });
+        old.snippets.push(Snippet { id: "x".into(), name: "x".into(), template: "edited".into(), description: String::new() });
+        old.add_new_presets();
+        assert_eq!(old.snippet(ROTATING_PS).unwrap().name, "mine");
+        assert!(old.snippet(ROTATING_PS).unwrap().template.contains(SCRIPT_BLOCK));
+        assert_eq!(old.snippet("x").unwrap().template, "edited");
+        let mut t = "edited".to_string();
+        assert!(!upgrade_template(&mut t));
     }
 
     #[test]
