@@ -10,6 +10,16 @@ New:
   filter and view settings and restarts it with the new source (only if the source changed). If
   another tab already shows that source, Tailpane switches to it instead.
 
+Fixes:
+
+- With many tabs on top (or a narrow window), the tabs pushed the title bar buttons (grid, pin, tab
+  position, theme, settings) and even minimise, maximise and close out of the window. Those buttons
+  now always keep their place; the tab strip takes the room left and scrolls (mouse wheel over the
+  tabs), and "+" stays visible right after it. Long workspace names are shortened in the title bar
+  (full name in the tooltip).
+- The mouse wheel over the tabs scrolls the tab list (top or left); the active tab is scrolled into
+  view when it changes (e.g. a new tab, or one chosen from a pane).
+
 ## 0.5.1 (2026-11-17)
 
 New:

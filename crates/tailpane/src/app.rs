@@ -185,6 +185,15 @@ pub struct TailApp {
     split_bounds: std::rc::Rc<std::cell::RefCell<HashMap<Vec<usize>, Bounds<Pixels>>>>,
     /// Dividers lit because the junction where they meet is hovered or dragged.
     hot_dividers: Vec<String>,
+    /// Scroll positions of the tab strip (top) and the tab list (left).
+    top_tab_scroll: ScrollHandle,
+    side_tab_scroll: ScrollHandle,
+    /// The active tab (and tab position) last asked to be scrolled into view.
+    revealed_tab: Option<(SessionId, bool)>,
+    /// Tab to scroll into view once its list has been laid out.
+    pending_reveal: Option<usize>,
+    /// Tab position of the last frame (`true` = left), if any.
+    tabs_drawn_left: Option<bool>,
     /// Top-left of the grid area (junction handles are placed relative to it).
     grid_origin: std::rc::Rc<std::cell::Cell<Point<Pixels>>>,
     /// Focus of the whole view: keyboard shortcuts and menu actions reach
@@ -279,6 +288,11 @@ impl TailApp {
             split_bounds: Default::default(),
             grid_origin: Default::default(),
             hot_dividers: Vec::new(),
+            top_tab_scroll: ScrollHandle::new(),
+            side_tab_scroll: ScrollHandle::new(),
+            revealed_tab: None,
+            pending_reveal: None,
+            tabs_drawn_left: None,
             _tasks: tasks,
             _subs: subs,
         };
@@ -454,6 +468,23 @@ impl TailApp {
         }
         self.ws.remove(id);
         self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// Scrolls the tab list by a wheel event: the left list vertically, the
+    /// top strip horizontally (by the vertical wheel too).
+    fn scroll_tabs(&mut self, e: &ScrollEvent, vertical: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let d = e.delta.pixel_delta(window.line_height());
+        let h = if vertical { &self.side_tab_scroll } else { &self.top_tab_scroll };
+        let mut o = h.offset();
+        let max = h.max_offset();
+        if vertical {
+            o.y = (o.y + d.y).clamp(-max.y, px(0.));
+        } else {
+            let amount = if d.x != px(0.) { d.x } else { d.y };
+            o.x = (o.x + amount).clamp(-max.x, px(0.));
+        }
+        h.set_offset(o);
         cx.notify();
     }
 
@@ -1404,6 +1435,9 @@ impl TailApp {
         h_flex()
             .id(SharedString::from(format!("tab-{}", s.id)))
             .occlude()
+            // The tab blocks the mouse for the list behind it, so it passes the
+            // wheel on: the tab strip and the tab list scroll from over a tab.
+            .on_scroll(cx.listener(move |this, e: &ScrollEvent, window, cx| this.scroll_tabs(e, vertical, window, cx)))
             .group("tab")
             .flex_none()
             .gap_1p5()
@@ -1581,7 +1615,9 @@ impl TailApp {
         let current = tail_app::paths::workspace();
         let theme = cx.theme().clone();
         let accent = self.accent;
-        let label = current.clone();
+        // Long names are shortened so the title bar buttons keep their room.
+        let label = if current.chars().count() > 24 { format!("{}…", current.chars().take(23).collect::<String>().trim_end()) } else { current.clone() };
+        let tip = format!("Workspace \"{current}\": switch, open another in a new window, new, duplicate, rename, colour");
         h_flex()
             .id("ws-menu-wrap")
             .occlude()
@@ -1596,7 +1632,7 @@ impl TailApp {
                     .ghost()
                     .small()
                     .label(label)
-                    .tooltip("Workspace: switch, open another in a new window, new, duplicate, rename, colour")
+                    .tooltip(tip)
                     .dropdown_menu(move |menu, window, cx| {
                         let names = workspaces::list();
                         let others: Vec<(String, bool)> = names.iter().filter(|n| **n != current).map(|n| (n.clone(), crate::instance::is_running(n))).collect();
@@ -1680,39 +1716,50 @@ impl TailApp {
             .bg(title_bg)
             .border_color(theme.title_bar_border)
             .child(
+                // Absolutely placed, so it adds nothing to the kit's title bar
+                // width: that box never shrinks below its content, and a long
+                // tab strip pushed the buttons and the window controls
+                // (minimise, maximise, close) out of the window. This way the
+                // controls and buttons keep their room and the tabs scroll.
                 h_flex()
+                    .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full()
                     .min_w_0()
                     .items_end()
                     .gap_1()
                     .child(h_flex().flex_none().h_full().items_center().gap_1().px_2().child(img(app_icon()).size(px(18.))).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Tailpane")).child(self.workspace_menu(cx)))
                     .when(top_tabs, |d| {
+                        // The strip is as wide as its tabs, up to the room the name, the
+                        // "+" button and the title bar buttons leave; then it scrolls.
+                        // "+" follows it, so it stays visible however many tabs there are.
                         d.child(
                             h_flex()
                                 .id("tabstrip")
-                                .flex_1()
                                 .min_w_0()
                                 .h_full()
                                 .items_end()
                                 .gap_0p5()
                                 .overflow_x_scroll()
-                                .children(tabs)
-                                .child(div().id("add-wrap").occlude().flex_none().h_full().flex().items_center().child(self.add_menu(cx)))
-                                // Dropping at the end of the strip moves the tab last.
-                                .child(
-                                    div()
-                                        .id("tab-end")
-                                        .flex_1()
-                                        .min_w(px(24.))
-                                        .h_full()
-                                        .drag_over::<DraggedTab>(|st, _, _, cx| st.border_l_2().border_color(cx.theme().drag_border))
-                                        .on_drop(cx.listener(|this, d: &DraggedTab, _, cx| {
-                                            let n = this.ws.sessions.len();
-                                            this.ws.reorder(&d.id, n);
-                                            this.schedule_save(cx);
-                                            cx.notify();
-                                        })),
-                                ),
+                                .track_scroll(&self.top_tab_scroll)
+                                .children(tabs),
+                        )
+                        .child(div().id("add-wrap").occlude().flex_none().h_full().flex().items_center().child(self.add_menu(cx)))
+                        // Dropping after the last tab moves the tab last.
+                        .child(
+                            div()
+                                .id("tab-end")
+                                .flex_1()
+                                .min_w(px(24.))
+                                .h_full()
+                                .drag_over::<DraggedTab>(|st, _, _, cx| st.border_l_2().border_color(cx.theme().drag_border))
+                                .on_drop(cx.listener(|this, d: &DraggedTab, _, cx| {
+                                    let n = this.ws.sessions.len();
+                                    this.ws.reorder(&d.id, n);
+                                    this.schedule_save(cx);
+                                    cx.notify();
+                                })),
                         )
                     })
                     .when(!top_tabs, |d| d.child(div().flex_1()))
@@ -1781,6 +1828,7 @@ impl TailApp {
                     .px_1()
                     .gap_0p5()
                     .overflow_y_scroll()
+                    .track_scroll(&self.side_tab_scroll)
                     .children(tabs)
                     .child(
                         div()
@@ -2386,6 +2434,23 @@ impl Render for TailApp {
         let theme = cx.theme().clone();
         let left_tabs = self.settings(cx).tab_position == TabPosition::Left;
         let show_status = self.settings(cx).show_status_bar;
+        // Bring the active tab into view when it changes (or the tabs move). The
+        // list must have been laid out in an earlier frame (a scroll handle
+        // measures against its last bounds), so a list shown just now waits a frame.
+        let revealed = self.active_session().map(|a| (a, left_tabs));
+        if revealed != self.revealed_tab {
+            self.pending_reveal = revealed.as_ref().and_then(|(a, _)| self.ws.sessions.iter().position(|s| &s.id == a));
+            self.revealed_tab = revealed;
+        }
+        if let Some(ix) = self.pending_reveal {
+            if self.tabs_drawn_left == Some(left_tabs) {
+                if left_tabs { &self.side_tab_scroll } else { &self.top_tab_scroll }.scroll_to_item(ix);
+                self.pending_reveal = None;
+            } else {
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+        }
+        self.tabs_drawn_left = Some(left_tabs);
         let dragging_tab = cx.has_active_drag();
         let layout = self.ws.layout.clone();
         // Junction handles come from the last frame's divider positions.
