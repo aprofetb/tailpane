@@ -934,6 +934,41 @@ impl TailApp {
         cx.notify();
     }
 
+    pub fn session(&self, id: &SessionId) -> Option<&Session> {
+        self.ws.session(id)
+    }
+
+    /// Points an open tab at a new source (and optionally a new title), and
+    /// restarts it if the source changed. The tab keeps its place in the
+    /// grid, its filter, wrap and zoom, and its floating copies and PiP windows.
+    /// A source that is already open in another tab is shown there instead.
+    pub fn update_session_source(&mut self, id: &SessionId, spec: SourceSpec, title: Option<Option<String>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cur) = self.ws.session(id).cloned() else { return };
+        if let Some(other) = self.ws.sessions.iter().find(|s| s.id != *id && s.spec == spec).map(|s| s.id.clone()) {
+            let name = self.session_title(&other);
+            window.push_notification(Notification::info(format!("That log is already open in the tab \"{name}\"")), cx);
+            self.show_session(&other, window, cx);
+            return;
+        }
+        let source_changed = cur.spec != spec;
+        if let SourceSpec::File { path } = &spec {
+            let p = path.clone();
+            cx.update_global::<UiConfig, _>(|c, _| c.settings.remember_recent(p));
+        }
+        if let Some(s) = self.ws.session_mut(id) {
+            s.spec = spec;
+            if let Some(t) = title {
+                s.title = t;
+            }
+        }
+        if source_changed {
+            self.restart_session(id, window, cx);
+        }
+        self.refresh_pip_titles(cx);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
     pub fn rename_session(&mut self, id: &SessionId, title: String, cx: &mut Context<Self>) {
         if let Some(s) = self.ws.session_mut(id) {
             s.title = (!title.trim().is_empty()).then_some(title);
@@ -1450,6 +1485,7 @@ impl TailApp {
                         this.show_session(id, w, cx);
                     }))
                     .separator()
+                    .item(mk("Edit…", |this, id, w, cx| crate::dialogs::edit_session(this, id.clone(), w, cx)))
                     .item(mk("Rename…", |this, id, w, cx| crate::dialogs::rename_tab(this, id.clone(), w, cx)))
                     .item(mk("Encoding…", |this, id, w, cx| crate::dialogs::choose_encoding(this, id.clone(), w, cx)))
                     .item(mk("Restart / reconnect", |this, id, w, cx| this.restart_session(id, w, cx)))

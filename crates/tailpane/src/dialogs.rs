@@ -351,17 +351,38 @@ struct RemoteForm {
     params: Vec<(String, Entity<InputState>)>,
     title: Entity<InputState>,
     remembered: HashMap<String, String>,
+    /// Editing this tab instead of opening a new one.
+    editing: Option<SessionId>,
     _subs: Vec<Subscription>,
 }
 
 impl RemoteForm {
+    /// The form filled in from an open remote tab, to change it.
+    fn for_edit(app: WeakEntity<TailApp>, s: &Session, hosts: HostsFile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let SourceSpec::Ssh { host_id, snippet_name, template, params } = &s.spec else {
+            return Self::new(app, None, hosts, None, window, cx);
+        };
+        let mut f = Self::new(app, None, hosts, Some(host_id), window, cx);
+        f.editing = Some(s.id.clone());
+        f.snippet_ix = f.hosts.snippets.iter().position(|x| Some(&x.name) == snippet_name.as_ref() && x.template == *template).or_else(|| f.hosts.snippets.iter().position(|x| x.template == *template)).unwrap_or(usize::MAX);
+        // Parameter fields are rebuilt from the tab's command, with its values.
+        f.params.clear();
+        f.remembered = params.clone();
+        let t = template.clone();
+        f.template.update(cx, |st, cx| st.set_value(t, window, cx));
+        f.rebuild_params(window, cx);
+        let title = s.title.clone().unwrap_or_default();
+        f.title.update(cx, |st, cx| st.set_value(title, window, cx));
+        f
+    }
+
     fn new(app: WeakEntity<TailApp>, target: Option<PaneId>, hosts: HostsFile, host_id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The host chosen elsewhere (e.g. selected in Manage hosts), else the first.
         let host_ix = host_id.and_then(|id| hosts.hosts.iter().position(|h| h.id == id)).or((!hosts.hosts.is_empty()).then_some(0));
         let first = hosts.snippets.first().map(|s| s.template.clone()).unwrap_or_default();
         let template = cx.new(|cx| InputState::new(window, cx).default_value(first).placeholder("Command with {placeholders}"));
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Tab title (optional)"));
-        let mut f = RemoteForm { app, target, host_ix, hosts, snippet_ix: 0, template: template.clone(), params: vec![], title, remembered: HashMap::new(), _subs: vec![] };
+        let mut f = RemoteForm { app, target, host_ix, hosts, snippet_ix: 0, template: template.clone(), params: vec![], title, remembered: HashMap::new(), editing: None, _subs: vec![] };
         let sub = cx.subscribe_in(&template, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.rebuild_params(window, cx);
@@ -433,9 +454,15 @@ impl RemoteForm {
         }
         let title = self.title.read(cx).value().to_string();
         let snippet_name = self.hosts.snippets.get(self.snippet_ix).filter(|s| s.template == template).map(|s| s.name.clone());
-        let mut s = Session::new(SourceSpec::Ssh { host_id, snippet_name, template, params });
-        s.title = (!title.trim().is_empty()).then_some(title);
+        let spec = SourceSpec::Ssh { host_id, snippet_name, template, params };
+        let title = (!title.trim().is_empty()).then_some(title);
         window.close_dialog(cx);
+        if let Some(id) = self.editing.clone() {
+            let _ = self.app.update(cx, |this, cx| this.update_session_source(&id, spec, Some(title), window, cx));
+            return;
+        }
+        let mut s = Session::new(spec);
+        s.title = title;
         let target = self.target;
         let _ = self.app.update(cx, |this, cx| this.add_session(s, target, window, cx));
     }
@@ -521,6 +548,59 @@ pub fn open_remote_for(app: &mut TailApp, target: Option<PaneId>, host_id: Optio
             })
     });
     focus_after_open(first_input, window);
+}
+
+// ------------------------------------------------------------------ edit a tab
+
+/// Changes an open tab's source with the form that opened it, filled in:
+/// remote log (host, snippet, command, parameters, title), command line, or
+/// file (chosen again). The tab keeps its place, filter, wrap and zoom.
+pub fn edit_session(app: &mut TailApp, id: SessionId, window: &mut Window, cx: &mut Context<TailApp>) {
+    let Some(s) = app.session(&id).cloned() else { return };
+    let me = cx.entity().downgrade();
+    match &s.spec {
+        SourceSpec::Ssh { .. } => {
+            let hosts = app.hosts().clone();
+            if hosts.hosts.is_empty() {
+                manage_hosts(app, window, cx);
+                return;
+            }
+            let form = cx.new(|cx| RemoteForm::for_edit(me, &s, hosts, window, cx));
+            let first_input = form.read(cx).params.first().map(|p| p.1.clone()).unwrap_or_else(|| form.read(cx).template.clone());
+            let name = app.session_title(&id);
+            window.open_dialog(cx, move |d, _, _| {
+                let (f, f2) = (form.clone(), form.clone());
+                d.title(format!("Edit remote log — {name}"))
+                    .w(px(720.))
+                    .child(form.clone())
+                    .footer(footer("Save", move |window, cx| f.update(cx, |f, cx| f.submit(window, cx))))
+                    .on_ok(move |_, window, cx| {
+                        f2.update(cx, |f, cx| f.submit(window, cx));
+                        false
+                    })
+            });
+            focus_after_open(first_input, window);
+        }
+        SourceSpec::Command { command_line } => {
+            text_prompt("Edit command", "Save", command_line, "Command line", Some("Runs through cmd.exe without a window; the tab restarts with the new command."), window, cx, move |cmd, window, cx| {
+                if cmd.trim().is_empty() {
+                    return;
+                }
+                let _ = me.update(cx, |this, cx| this.update_session_source(&id, SourceSpec::Command { command_line: cmd }, None, window, cx));
+            });
+        }
+        SourceSpec::File { .. } => {
+            let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Show another file in this tab".into()) });
+            cx.spawn_in(window, async move |this, cx| {
+                if let Ok(Ok(Some(paths))) = rx.await
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    let _ = this.update_in(cx, |this, window, cx| this.update_session_source(&id, SourceSpec::File { path }, None, window, cx));
+                }
+            })
+            .detach();
+        }
+    }
 }
 
 // ------------------------------------------------------------------ hosts

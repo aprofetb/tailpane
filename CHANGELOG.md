@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+New:
+
+- Edit a tab's source on the spot: Edit… in the session info dialog and in the tab menu opens the
+  form used to open that kind of tab, pre-filled. SSH logs: host, snippet, parameters and title;
+  commands: the command line; files: pick another file. Saving keeps the tab in its place with its
+  filter and view settings and restarts it with the new source (only if the source changed). If
+  another tab already shows that source, Tailpane switches to it instead.
+
 ## 0.5.1 (2026-11-17)
 
 New:

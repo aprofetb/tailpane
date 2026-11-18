@@ -36,6 +36,9 @@ A fast log tail viewer for Windows 11.
   remote log or a command directly into that pane (or show another tab there).
 - Session info per pane (the (i) button): file path and size, or SSH host, user, auth method, snippet,
   parameters and the exact command run (and the reconnect variant), with copy buttons.
+- Edit a tab's source on the spot (Edit… in the session info or the tab menu): the same form used to
+  open it, pre-filled. SSH logs: host, snippet, parameters, title; commands: the command line; files:
+  pick another file. The tab keeps its place, filter and view settings and restarts with the new source.
 
 ## Run
 
@@ -102,7 +105,7 @@ Mouse: drag to select text (Alt+drag for a rectangle), click or drag on the line
 whole lines, Shift+click to extend, double-click for a word, triple-click for a line. Text selections
 copy the displayed text (tabs as spaces); whole-line selections copy the original lines. In wrapped
 panes selection is by whole lines. Right-click for a menu. Middle-click a tab
-to close it, right-click a tab for rename, encoding, reconnect, copy path, reveal in Explorer, etc.
+to close it, right-click a tab for edit, rename, encoding, reconnect, copy path, reveal in Explorer, etc.
 Scrolling up pauses following; scrolling back to the end resumes it.
 
 ## Floating copies and picture in picture

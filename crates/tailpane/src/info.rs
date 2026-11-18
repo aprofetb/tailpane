@@ -2,7 +2,7 @@
 //! while open (status, size, line count).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tail_app::remote::{AuthMethod, render_template};
@@ -43,12 +43,23 @@ impl InfoView {
 pub fn open(app: &mut TailApp, id: SessionId, window: &mut Window, cx: &mut Context<TailApp>) {
     let title = app.session_title(&id);
     let me = cx.entity();
-    let view = cx.new(|cx| InfoView::new(me, id, cx));
+    let view = cx.new(|cx| InfoView::new(me.clone(), id.clone(), cx));
     window.open_dialog(cx, move |d, _, _| {
+        let (me, id) = (me.clone(), id.clone());
         d.title(format!("Session info — {title}"))
             .w(px(760.))
             .child(view.clone())
-            .footer(h_flex().w_full().justify_end().child(Button::new("info-close").primary().label("Close").on_click(|_, w, cx| w.close_dialog(cx))))
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(Button::new("info-edit").icon(Icon::empty().path("icons/pencil.svg")).label("Edit…").on_click(move |_, w, cx| {
+                        w.close_dialog(cx);
+                        me.update(cx, |a, cx| crate::dialogs::edit_session(a, id.clone(), w, cx));
+                    }))
+                    .child(Button::new("info-close").primary().label("Close").on_click(|_, w, cx| w.close_dialog(cx))),
+            )
     });
 }
 
