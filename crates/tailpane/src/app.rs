@@ -1518,29 +1518,8 @@ impl TailApp {
                         this.ws.layout.move_session(id, target, DropZone::Bottom, nid);
                         this.show_session(id, w, cx);
                     }))
-                    .separator()
-                    .item(mk("Edit…", |this, id, w, cx| crate::dialogs::edit_session(this, id.clone(), w, cx)))
-                    .item(mk("Rename…", |this, id, w, cx| crate::dialogs::rename_tab(this, id.clone(), w, cx)))
-                    .item(mk("Encoding…", |this, id, w, cx| crate::dialogs::choose_encoding(this, id.clone(), w, cx)))
-                    .item(mk("Restart / reconnect", |this, id, w, cx| this.restart_session(id, w, cx)))
-                    .item(mk("Info…", |this, id, w, cx| crate::info::open(this, id.clone(), w, cx)))
-                    .separator()
-                    // The action only shows its shortcut; the click handler opens this tab.
-                    .item(mk("Floating copy", |this, id, w, cx| this.open_float(id, w, cx)).action(Box::new(FloatTab)))
-                    .item(mk("Picture in picture", |this, id, _, cx| this.open_pip(id, cx)).action(Box::new(PipTab)));
-                if path_for_menu.is_some() {
-                    m = m
-                        .item(mk("Copy path", |this, id, _, cx| {
-                            if let Some(Session { spec: SourceSpec::File { path }, .. }) = this.ws.session(id) {
-                                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-                            }
-                        }))
-                        .item(mk("Reveal in Explorer", |this, id, _, cx| {
-                            if let Some(Session { spec: SourceSpec::File { path }, .. }) = this.ws.session(id) {
-                                cx.reveal_path(path);
-                            }
-                        }));
-                }
+                    .separator();
+                m = session_menu_items(m, me.clone(), ctx_id.clone(), path_for_menu.is_some());
                 m.separator()
                     .item(mk("Close", |this, id, w, cx| this.close_session(id, w, cx)))
                     .item(mk("Close others", |this, id, w, cx| {
@@ -2144,6 +2123,12 @@ impl TailApp {
                 }))))
                 .when_some(drag, |d, drag| d.on_drag(drag, |d: &DraggedTab, _, _, cx| cx.new(|_| DragGhost(d.title.clone()))))
                 .on_click(cx.listener(move |this, _, _, cx| this.focus_pane(pane, cx)))
+                .context_menu({
+                    let me = cx.entity().downgrade();
+                    let id = session.cloned();
+                    let is_file = matches!(s.map(|s| &s.spec), Some(SourceSpec::File { .. }));
+                    move |menu: PopupMenu, _, _| pane_header_menu(menu, me.clone(), pane, id.clone(), is_file, multi)
+                })
         };
 
         let body: AnyElement = match live {
@@ -2360,6 +2345,78 @@ fn pane_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, pane: PaneId) -> Po
     .item(PopupMenuItem::new("Run command here…").on_click(move |_, window, cx| {
         let _ = m3.update(cx, |this, cx| crate::dialogs::open_command(this, Some(pane), window, cx));
     }))
+}
+
+/// Items for one tab's source, shared by the tab menu and the pane header
+/// menu: edit, rename, encoding, restart, info, floating copy, PiP, and for
+/// files copy path and reveal.
+fn session_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, id: SessionId, is_file: bool) -> PopupMenu {
+    let mk = |label: &'static str, f: fn(&mut TailApp, &SessionId, &mut Window, &mut Context<TailApp>)| {
+        let (me, id) = (me.clone(), id.clone());
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let _ = me.update(cx, |this, cx| f(this, &id, window, cx));
+        })
+    };
+    let m = menu
+        .item(mk("Edit…", |this, id, w, cx| crate::dialogs::edit_session(this, id.clone(), w, cx)))
+        .item(mk("Rename…", |this, id, w, cx| crate::dialogs::rename_tab(this, id.clone(), w, cx)))
+        .item(mk("Encoding…", |this, id, w, cx| crate::dialogs::choose_encoding(this, id.clone(), w, cx)))
+        .item(mk("Restart / reconnect", |this, id, w, cx| this.restart_session(id, w, cx)))
+        .item(mk("Info…", |this, id, w, cx| crate::info::open(this, id.clone(), w, cx)))
+        .separator()
+        // The action only shows its shortcut; the click handler opens this tab.
+        .item(mk("Floating copy", |this, id, w, cx| this.open_float(id, w, cx)).action(Box::new(FloatTab)))
+        .item(mk("Picture in picture", |this, id, _, cx| this.open_pip(id, cx)).action(Box::new(PipTab)));
+    if !is_file {
+        return m;
+    }
+    m.item(mk("Copy path", |this, id, _, cx| {
+        if let Some(Session { spec: SourceSpec::File { path }, .. }) = this.ws.session(id) {
+            cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+        }
+    }))
+    .item(mk("Reveal in Explorer", |this, id, _, cx| {
+        if let Some(Session { spec: SourceSpec::File { path }, .. }) = this.ws.session(id) {
+            cx.reveal_path(path);
+        }
+    }))
+}
+
+/// Right-click menu of a pane header: the shown tab's items (as in the tab
+/// menu, without the tab strip ones), then what to open in this pane, split,
+/// close the pane, close the tab.
+fn pane_header_menu(menu: PopupMenu, me: WeakEntity<TailApp>, pane: PaneId, id: Option<SessionId>, is_file: bool, multi: bool) -> PopupMenu {
+    let mut m = menu;
+    if let Some(id) = &id {
+        m = session_menu_items(m, me.clone(), id.clone(), is_file).separator();
+    }
+    m = pane_menu_items(m, me.clone(), pane).separator();
+    let pane_item = |label: &'static str, f: fn(&mut TailApp, PaneId, &mut Window, &mut Context<TailApp>)| {
+        let me = me.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let _ = me.update(cx, |this, cx| f(this, pane, window, cx));
+        })
+    };
+    m = m
+        .item(pane_item("Split right", |this, pane, _, cx| {
+            this.focused_pane = pane;
+            this.split_focused(DropZone::Right, cx);
+        }))
+        .item(pane_item("Split down", |this, pane, _, cx| {
+            this.focused_pane = pane;
+            this.split_focused(DropZone::Bottom, cx);
+        }));
+    if multi {
+        let label = if id.is_some() { "Close pane (the tab stays open)" } else { "Close pane" };
+        m = m.item(pane_item(label, |this, pane, _, cx| this.close_pane(pane, cx)));
+    }
+    if let Some(id) = id {
+        let me = me.clone();
+        m = m.separator().item(PopupMenuItem::new("Close tab").on_click(move |_, window, cx| {
+            let _ = me.update(cx, |this, cx| this.close_session(&id, window, cx));
+        }));
+    }
+    m
 }
 
 /// The app icon (same artwork as the exe icon).

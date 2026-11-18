@@ -9,6 +9,9 @@ New:
   commands: the command line; files: pick another file. Saving keeps the tab in its place with its
   filter and view settings and restarts it with the new source (only if the source changed). If
   another tab already shows that source, Tailpane switches to it instead.
+- Right-click a pane header for a menu: the shown tab's Edit, Rename, Encoding, Restart / reconnect,
+  Info, Floating copy, Picture in picture (and Copy path, Reveal in Explorer for files); open a file,
+  remote log or command in that pane; split right or down; close the pane; close the tab.
 
 Fixes:
 

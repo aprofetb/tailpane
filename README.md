@@ -106,6 +106,7 @@ whole lines, Shift+click to extend, double-click for a word, triple-click for a 
 copy the displayed text (tabs as spaces); whole-line selections copy the original lines. In wrapped
 panes selection is by whole lines. Right-click for a menu. Middle-click a tab
 to close it, right-click a tab for edit, rename, encoding, reconnect, copy path, reveal in Explorer, etc.
+Right-click a pane header for the same tab actions plus pane ones (open here, split, close pane).
 Scrolling up pauses following; scrolling back to the end resumes it.
 
 ## Floating copies and picture in picture
