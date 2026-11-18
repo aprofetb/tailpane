@@ -117,6 +117,55 @@ fn follows_rotation_by_rename() {
 }
 
 #[test]
+fn rotating_source_follows_the_last_name_matching_the_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let eng = Engine::new();
+    let s = eng.open_rotating(dir.path(), "catalina.*.log", fast_opts());
+    // Nothing matches yet: waits.
+    wait_for("waiting", || matches!(s.snapshot().status, Status::Missing(_)));
+    assert_eq!(s.current_file(), None);
+    fs::write(dir.path().join("catalina.2026-11-17.log"), "day 17
+").unwrap();
+    wait_for("first file", || lines(&s) == ["day 17"]);
+    assert_eq!(s.current_file(), Some(dir.path().join("catalina.2026-11-17.log")));
+    assert_eq!(s.snapshot().status, Status::Live);
+    // Files that do not match, or sort earlier, are ignored.
+    fs::write(dir.path().join("catalina.out"), "other
+").unwrap();
+    fs::write(dir.path().join("catalina.2026-11-16.log"), "older
+").unwrap();
+    let mut w = writer(&dir.path().join("catalina.2026-11-17.log"));
+    writeln!(w, "more 17").unwrap();
+    wait_for("appended", || lines(&s) == ["day 17", "more 17"]);
+    let epoch = s.snapshot().reset_epoch;
+    // A later name appears (midnight, or while the PC slept): the tab switches and starts over.
+    fs::write(dir.path().join("catalina.2026-11-18.log"), "day 18
+").unwrap();
+    wait_for("switched", || lines(&s) == ["day 18"]);
+    let snap = s.snapshot();
+    assert_eq!(snap.last_reset, ResetReason::Rotated);
+    assert!(snap.reset_epoch > epoch);
+    assert_eq!(s.current_file(), Some(dir.path().join("catalina.2026-11-18.log")));
+    // Writes to yesterday's file no longer show.
+    writeln!(w, "late 17").unwrap();
+    let mut w18 = writer(&dir.path().join("catalina.2026-11-18.log"));
+    writeln!(w18, "more 18").unwrap();
+    wait_for("follows the new file", || lines(&s) == ["day 18", "more 18"]);
+}
+
+#[test]
+fn rotating_source_orders_numbers_naturally() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("app.9.log"), "nine
+").unwrap();
+    fs::write(dir.path().join("app.10.log"), "ten
+").unwrap();
+    let eng = Engine::new();
+    let s = eng.open_rotating(dir.path(), "app.*.log", fast_opts());
+    wait_for("ten", || lines(&s) == ["ten"]);
+}
+
+#[test]
 fn waits_for_file_that_does_not_exist_yet() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("later.log");

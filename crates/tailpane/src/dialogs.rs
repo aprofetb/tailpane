@@ -550,6 +550,152 @@ pub fn open_remote_for(app: &mut TailApp, target: Option<PaneId>, host_id: Optio
     focus_after_open(first_input, window);
 }
 
+// ------------------------------------------------------------------ rotating log
+
+/// Folder + file name pattern for a rotating log whose name changes
+/// (`catalina.2026-11-18.log`). The tab follows the last match in name order.
+struct RotatingForm {
+    app: WeakEntity<TailApp>,
+    target: Option<PaneId>,
+    /// Editing this tab instead of opening a new one.
+    editing: Option<SessionId>,
+    folder: Entity<InputState>,
+    pattern: Entity<InputState>,
+    /// What the tab would follow now, and whether that is a warning.
+    preview: (SharedString, bool),
+    error: Option<SharedString>,
+    _subs: Vec<Subscription>,
+}
+
+impl RotatingForm {
+    fn new(app: WeakEntity<TailApp>, target: Option<PaneId>, editing: Option<SessionId>, folder: &str, pattern: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let folder = cx.new(|cx| InputState::new(window, cx).placeholder(r"e.g. C:\tomee\logs").default_value(folder.to_string()));
+        let pattern = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. catalina.*.log").default_value(pattern.to_string()));
+        let subs = [&folder, &pattern]
+            .into_iter()
+            .map(|i| {
+                cx.subscribe_in(i, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Change => {
+                        this.error = None;
+                        this.refresh_preview(cx);
+                    }
+                    InputEvent::PressEnter { .. } => this.submit(window, cx),
+                    _ => {}
+                })
+            })
+            .collect();
+        let mut f = RotatingForm { app, target, editing, folder, pattern, preview: (SharedString::default(), false), error: None, _subs: subs };
+        f.refresh_preview(cx);
+        f
+    }
+
+    fn values(&self, cx: &App) -> (String, String) {
+        (self.folder.read(cx).value().trim().trim_matches('"').to_string(), self.pattern.read(cx).value().trim().to_string())
+    }
+
+    fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        let (folder, pattern) = self.values(cx);
+        self.preview = if folder.is_empty() || pattern.is_empty() {
+            ("".into(), false)
+        } else {
+            match tail_core::rotating::matching_files(std::path::Path::new(&folder), &pattern) {
+                Ok(names) if names.is_empty() => ("No file matches yet: the tab will wait for one.".into(), true),
+                Ok(names) => {
+                    let n = names.len();
+                    let of = if n > 1 { format!(" (the last of {n} matching files)") } else { String::new() };
+                    (format!("Follows {} now{of}.", names[n - 1]).into(), false)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => ("Folder not found: the tab will wait for it.".into(), true),
+                Err(e) => (format!("Cannot list the folder: {e}").into(), true),
+            }
+        };
+        cx.notify();
+    }
+
+    /// Picks a file: its folder, and a pattern made from its name.
+    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Pick one of the log files (the pattern is made from its name)".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(p) = paths.into_iter().next()
+            {
+                let folder = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                let pattern = p.file_name().map(|n| tail_core::rotating::suggest_pattern(&n.to_string_lossy())).unwrap_or_default();
+                let _ = this.update_in(cx, |f, window, cx| {
+                    f.folder.update(cx, |s, cx| s.set_value(folder, window, cx));
+                    f.pattern.update(cx, |s, cx| s.set_value(pattern, window, cx));
+                    f.refresh_preview(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (folder, pattern) = self.values(cx);
+        let problem = if folder.is_empty() {
+            Some("Enter the folder of the log files.")
+        } else if pattern.is_empty() {
+            Some("Enter a file name pattern, e.g. catalina.*.log.")
+        } else if pattern.contains(['/', '\\']) {
+            Some("The pattern is a file name only; put the folder in the field above.")
+        } else {
+            None
+        };
+        if let Some(p) = problem {
+            self.error = Some(p.into());
+            cx.notify();
+            return;
+        }
+        window.close_dialog(cx);
+        let spec = SourceSpec::Rotating { folder: folder.into(), pattern };
+        let (target, editing) = (self.target, self.editing.clone());
+        let _ = self.app.update(cx, |this, cx| match editing {
+            Some(id) => this.update_session_source(&id, spec, None, window, cx),
+            None => this.add_session(Session::new(spec), target, window, cx),
+        });
+    }
+}
+
+impl Render for RotatingForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let pick = Button::new("rot-browse").label("Pick a file…").tooltip("Choose one of the log files: fills in its folder and a pattern made from its name").on_click(cx.listener(|f, _, w, cx| f.browse(w, cx)));
+        v_flex()
+            .gap_2()
+            .child(field_label("Folder", cx))
+            .child(h_flex().gap_2().child(div().flex_1().child(Input::new(&self.folder))).child(pick))
+            .child(field_label("File name pattern (* = any text, ? = one character)", cx))
+            .child(Input::new(&self.pattern))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "The tab shows the last matching file in name order (numbers compare as numbers, so dates and 9 → 10 sort right). \
+                 When a later one appears, e.g. at midnight or while the PC slept, the tab switches to it and starts over.",
+            ))
+            .when(!self.preview.0.is_empty(), |d| d.child(div().text_sm().text_color(if self.preview.1 { theme.warning } else { theme.foreground }).child(self.preview.0.clone())))
+            .when_some(self.error.clone(), |d, e| d.child(div().text_xs().text_color(theme.danger).child(e)))
+    }
+}
+
+fn rotating_dialog(form: Entity<RotatingForm>, title: String, ok: &'static str, window: &mut Window, cx: &mut App) {
+    let first = form.read(cx).folder.clone();
+    window.open_dialog(cx, move |d, _, _| {
+        let (f, f2) = (form.clone(), form.clone());
+        d.title(title.clone()).w(px(640.)).child(form.clone()).footer(footer(ok, move |window, cx| f.update(cx, |f, cx| f.submit(window, cx)))).on_ok(move |_, window, cx| {
+            f2.update(cx, |f, cx| f.submit(window, cx));
+            false
+        })
+    });
+    focus_after_open(first, window);
+}
+
+/// Asks for a folder and a file name pattern; opens a rotating log tab.
+pub fn open_rotating(app: &mut TailApp, target: Option<PaneId>, window: &mut Window, cx: &mut Context<TailApp>) {
+    let _ = app;
+    let me = cx.entity().downgrade();
+    let form = cx.new(|cx| RotatingForm::new(me, target, None, "", "", window, cx));
+    rotating_dialog(form, "Open rotating log".into(), "Open", window, cx);
+}
+
 // ------------------------------------------------------------------ edit a tab
 
 /// Changes an open tab's source with the form that opened it, filled in:
@@ -588,6 +734,11 @@ pub fn edit_session(app: &mut TailApp, id: SessionId, window: &mut Window, cx: &
                 }
                 let _ = me.update(cx, |this, cx| this.update_session_source(&id, SourceSpec::Command { command_line: cmd }, None, window, cx));
             });
+        }
+        SourceSpec::Rotating { folder, pattern } => {
+            let title = format!("Edit rotating log — {}", app.session_title(&id));
+            let form = cx.new(|cx| RotatingForm::new(me, None, Some(id.clone()), &folder.display().to_string(), pattern, window, cx));
+            rotating_dialog(form, title, "Save", window, cx);
         }
         SourceSpec::File { .. } => {
             let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Show another file in this tab".into()) });

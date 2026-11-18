@@ -108,6 +108,7 @@ pub fn open(session: &Session, settings: &Settings, hosts: &HostsFile, engine: &
     let opts = settings.source_options(session.encoding.as_deref());
     match &session.spec {
         SourceSpec::File { path } => Ok((engine.open_file(path, opts), Feed::None)),
+        SourceSpec::Rotating { folder, pattern } => Ok((engine.open_rotating(folder, pattern.clone(), opts), Feed::None)),
         SourceSpec::Command { command_line } => {
             let label = session.display_title(|_| None);
             let w = engine.open_stream(label, opts).map_err(|e| format!("cannot create stream buffer: {e}"))?;

@@ -12,6 +12,13 @@ New:
 - Right-click a pane header for a menu: the shown tab's Edit, Rename, Encoding, Restart / reconnect,
   Info, Floating copy, Picture in picture (and Copy path, Reveal in Explorer for files); open a file,
   remote log or command in that pane; split right or down; close the pane; close the tab.
+- Rotating logs whose name changes (e.g. TomEE's `catalina.2026-11-18.log`): a tab that follows the
+  last file, in name order, matching a pattern in a folder (`catalina.*.log`). When a later one
+  appears (at midnight, or while the PC was asleep or hibernating) the tab switches to it and starts
+  over; no restart or refresh needed. Open it from the + menu, an empty pane ("Rotating log…") or a
+  pane menu; "Pick a file…" fills in the folder and a pattern made from the file's name, and the form
+  shows which file would be followed. The status bar, tab tooltip and session info name the file
+  followed now; Edit… changes the folder or pattern.
 
 Fixes:
 

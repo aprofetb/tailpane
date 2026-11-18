@@ -8,6 +8,7 @@ pub mod engine;
 pub mod fsutil;
 pub mod index;
 pub mod process;
+pub mod rotating;
 pub mod search;
 pub mod source;
 pub mod time;

@@ -16,6 +16,9 @@ pub type SessionId = String;
 pub enum SourceSpec {
     /// A local file or a network share path.
     File { path: PathBuf },
+    /// A rotating log whose name changes (e.g. `catalina.2026-11-18.log`):
+    /// the last file, in name order, in `folder` matching `pattern`.
+    Rotating { folder: PathBuf, pattern: String },
     /// A command run over SSH; its output is the stream.
     Ssh {
         host_id: String,
@@ -135,6 +138,7 @@ impl Session {
         }
         match &self.spec {
             SourceSpec::File { path } => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
+            SourceSpec::Rotating { pattern, .. } => pattern.clone(),
             SourceSpec::Ssh { host_id, params, snippet_name, .. } => {
                 let host = host_name(host_id).unwrap_or_else(|| host_id.clone());
                 let what = params
@@ -155,6 +159,7 @@ impl Session {
     pub fn describe(&self) -> String {
         match &self.spec {
             SourceSpec::File { path } => path.display().to_string(),
+            SourceSpec::Rotating { folder, pattern } => format!("{} (newest file in name order)", folder.join(pattern).display()),
             SourceSpec::Ssh { template, params, .. } => crate::remote::render_template(template, params),
             SourceSpec::Command { command_line } => command_line.clone(),
         }
@@ -408,5 +413,15 @@ mod tests {
         w.remove(&ids[1]);
         assert_eq!(w.layout.session_in(1), None);
         assert_eq!(w.sessions.len(), 2);
+    }
+
+    #[test]
+    fn rotating_spec_is_saved_and_titled_by_its_pattern() {
+        let s = Session::new(SourceSpec::Rotating { folder: r"C:\tomee\logs".into(), pattern: "catalina.*.log".into() });
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""kind":"rotating""#), "{json}");
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(s.display_title(|_| None), "catalina.*.log");
     }
 }

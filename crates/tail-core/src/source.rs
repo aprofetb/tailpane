@@ -86,6 +86,9 @@ impl Status {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     File(PathBuf),
+    /// The last file, in name order, in `dir` matching `pattern` (rotating
+    /// logs whose name changes). Switches when a later name appears.
+    Rotating { dir: PathBuf, pattern: String },
     Stream { label: String },
 }
 
@@ -143,6 +146,8 @@ struct Inner {
     next_identity_check: Instant,
     next_poll: Instant,
     opened_once: bool,
+    /// The file open now (file and rotating sources).
+    current: Option<PathBuf>,
 }
 
 pub struct LogSource {
@@ -183,6 +188,7 @@ impl LogSource {
                 next_identity_check: now,
                 next_poll: now,
                 opened_once: false,
+                current: None,
             }),
             version: AtomicU64::new(0),
             changed: Condvar::new(),
@@ -196,13 +202,25 @@ impl LogSource {
     pub fn path(&self) -> Option<&Path> {
         match &self.origin {
             Origin::File(p) => Some(p),
+            Origin::Rotating { .. } => None,
             Origin::Stream { .. } => self.spool_path.as_deref(),
+        }
+    }
+
+    /// The file shown now: a file source's path, or the file a rotating
+    /// source picked (`None` until one matches).
+    pub fn current_file(&self) -> Option<PathBuf> {
+        match &self.origin {
+            Origin::File(p) => Some(p.clone()),
+            Origin::Rotating { .. } => self.inner.lock().current.clone(),
+            Origin::Stream { .. } => None,
         }
     }
 
     pub fn display_name(&self) -> String {
         match &self.origin {
             Origin::File(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()),
+            Origin::Rotating { pattern, .. } => pattern.clone(),
             Origin::Stream { label } => label.clone(),
         }
     }
@@ -340,6 +358,7 @@ impl LogSource {
         }
         i.file_id = fsutil::file_id(&f);
         i.file = Some(Arc::new(f));
+        i.current = Some(path.to_path_buf());
         i.bom = bom;
         i.index = LineIndex::new(enc, base);
         i.known_size = size;
@@ -372,11 +391,41 @@ impl LogSource {
         }
         i.next_poll = now + opts.poll_interval;
 
-        // File identity / existence.
-        if let Origin::File(path) = &self.origin
-            && (i.file.is_none() || now >= i.next_identity_check)
-        {
+        // File identity / existence. A rotating source first picks its file:
+        // a different one than the open file counts as a rotation.
+        let due = i.file.is_none() || now >= i.next_identity_check;
+        let target: Option<Result<PathBuf, Status>> = match &self.origin {
+            _ if !due => None,
+            Origin::File(path) => Some(Ok(path.clone())),
+            Origin::Rotating { dir, pattern } => Some(match crate::rotating::newest_match(dir, pattern) {
+                Ok(Some(p)) => Ok(p),
+                Ok(None) => Err(Status::Missing(format!("no file matching {pattern} yet"))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Status::Missing(format!("folder not found: {}", dir.display()))),
+                Err(e) => Err(Status::Error(format!("cannot list {}: {e}", dir.display()))),
+            }),
+            Origin::Stream { .. } => None,
+        };
+        if let Some(Err(s)) = &target {
+            // Nothing to follow (yet): keep showing the last file, if any.
             i.next_identity_check = now + opts.identity_interval;
+            if i.status != *s {
+                i.status = s.clone();
+                changed = true;
+            }
+        }
+        if let Some(Ok(path)) = &target {
+            i.next_identity_check = now + opts.identity_interval;
+            let switched = matches!(self.origin, Origin::Rotating { .. }) && i.file.is_some() && i.current.as_deref() != Some(path.as_path());
+            if switched {
+                match self.open_into(&mut i, path, ResetReason::Rotated) {
+                    Ok(()) => changed = true,
+                    Err(e) => {
+                        let s = Status::Error(e.to_string());
+                        changed |= i.status != s;
+                        i.status = s;
+                    }
+                }
+            } else {
             match fsutil::path_id(path) {
                 Ok(id) => {
                     let rotated = match (i.file_id, i.file.is_some()) {
@@ -416,6 +465,7 @@ impl LogSource {
                         changed = true;
                     }
                 }
+            }
             }
         }
 

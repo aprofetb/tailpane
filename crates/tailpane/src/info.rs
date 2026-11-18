@@ -14,6 +14,8 @@ use crate::app::{TailApp, fmt_bytes, fmt_num};
 /// Everything the dialog shows, gathered from the app in one read.
 pub struct InfoData {
     pub session: Session,
+    /// The file shown now (file tabs, and the file a rotating tab follows).
+    pub current_file: Option<std::path::PathBuf>,
     pub title: String,
     pub snapshot: Option<Snapshot>,
     pub opened_at: String,
@@ -116,6 +118,7 @@ impl Render for InfoView {
         let mut rows: Vec<AnyElement> = Vec::new();
         let kind = match &d.session.spec {
             SourceSpec::File { .. } => "Local or network file",
+            SourceSpec::Rotating { .. } => "Rotating log (newest file matching a pattern)",
             SourceSpec::Ssh { .. } => "Remote command over SSH",
             SourceSpec::Command { .. } => "Local command",
         };
@@ -137,6 +140,24 @@ impl Render for InfoView {
                     rows.push(row("Last changed", modified, false, false, cx));
                 }
                 rows.push(row("Checked every", format!("{} ms while on screen", d.poll_ms), false, false, cx));
+            }
+            SourceSpec::Rotating { folder, pattern } => {
+                rows.push(section("Rotating log", cx));
+                rows.push(row("Folder", folder.display().to_string(), true, true, cx));
+                rows.push(row("Pattern", pattern.clone(), true, true, cx));
+                rows.push(row("Picks", "the last matching file in name order; switches when a later one appears", false, false, cx));
+                match &d.current_file {
+                    Some(path) => {
+                        rows.push(row("Following now", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), true, true, cx));
+                        let (size, modified) = file_times(path);
+                        rows.push(row("Size on disk", size, false, false, cx));
+                        if !modified.is_empty() {
+                            rows.push(row("Last changed", modified, false, false, cx));
+                        }
+                    }
+                    None => rows.push(row("Following now", "no matching file yet", false, false, cx)),
+                }
+                rows.push(row("Checked every", format!("{} ms while on screen; the folder once a second", d.poll_ms), false, false, cx));
             }
             SourceSpec::Ssh { host_id, snippet_name, template, params } => {
                 rows.push(section("Remote", cx));
@@ -205,10 +226,7 @@ impl Render for InfoView {
             rows.push(row("Filter", format!("{} — {} lines shown", d.session.filter.as_ref().map(|f| f.summary()).unwrap_or_default(), fmt_num(n as u64)), false, false, cx));
         }
 
-        let reveal = match &d.session.spec {
-            SourceSpec::File { path } => Some(path.clone()),
-            _ => None,
-        };
+        let reveal = d.current_file.clone();
         v_flex()
             .id("info-body")
             .max_h(px(560.))

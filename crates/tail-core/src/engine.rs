@@ -60,6 +60,16 @@ impl Engine {
         src
     }
 
+    /// Follows the last file, in name order, in `dir` matching `pattern`
+    /// (`*`, `?`), switching when a later one appears.
+    pub fn open_rotating(&self, dir: impl AsRef<Path>, pattern: impl Into<String>, opts: SourceOptions) -> Arc<LogSource> {
+        let dir = std::path::absolute(dir.as_ref()).unwrap_or_else(|_| dir.as_ref().to_path_buf());
+        let src = Arc::new(LogSource::new(self.next_id(), Origin::Rotating { dir, pattern: pattern.into() }, opts, self.shared.waker.clone(), None));
+        self.shared.sources.lock().push(Arc::downgrade(&src));
+        self.kick();
+        src
+    }
+
     /// Creates a stream source backed by a temp spool file.
     pub fn open_stream(&self, label: impl Into<String>, opts: SourceOptions) -> std::io::Result<Arc<StreamWriter>> {
         let id = self.next_id();

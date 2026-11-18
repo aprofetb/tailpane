@@ -1393,11 +1393,31 @@ impl TailApp {
 // ---------------------------------------------------------------- rendering
 
 impl TailApp {
-    fn kind_icon(spec: &SourceSpec) -> IconName {
+    fn kind_icon(spec: &SourceSpec) -> Icon {
         match spec {
-            SourceSpec::File { .. } => IconName::FileText,
-            SourceSpec::Ssh { .. } => IconName::Globe,
-            SourceSpec::Command { .. } => IconName::SquareTerminal,
+            SourceSpec::File { .. } => Icon::new(IconName::FileText),
+            SourceSpec::Rotating { .. } => Icon::empty().path("icons/file-clock.svg"),
+            SourceSpec::Ssh { .. } => Icon::new(IconName::Globe),
+            SourceSpec::Command { .. } => Icon::new(IconName::SquareTerminal),
+        }
+    }
+
+    /// Full description for the tab tooltip and the status bar; a rotating
+    /// tab names the file it follows now.
+    fn describe(&self, s: &Session) -> String {
+        match (&s.spec, self.shown_file(&s.id)) {
+            (SourceSpec::Rotating { pattern, .. }, Some(f)) => format!("{} (newest of {pattern})", f.display()),
+            _ => s.describe(),
+        }
+    }
+
+    /// The file a tab shows now: a file tab's path, or the file a rotating
+    /// tab follows at the moment.
+    pub fn shown_file(&self, id: &SessionId) -> Option<PathBuf> {
+        match &self.ws.session(id)?.spec {
+            SourceSpec::File { path } => Some(path.clone()),
+            SourceSpec::Rotating { .. } => self.live.get(id).and_then(|l| l.source.current_file()),
+            _ => None,
         }
     }
 
@@ -1412,7 +1432,7 @@ impl TailApp {
         let status = live.map(|l| l.source.snapshot().status);
         let problem = status.as_ref().is_some_and(|st| st.is_problem());
         let connecting = matches!(status, Some(Status::Connecting | Status::Reconnecting { .. }));
-        let tip = format!("{}\n{}", s.describe(), status.as_ref().map(|s| s.label()).unwrap_or_default());
+        let tip = format!("{}\n{}", self.describe(s), status.as_ref().map(|s| s.label()).unwrap_or_default());
 
         let dot_color = if problem { theme.danger } else { theme.primary };
         let badge = (unread > 0).then(|| {
@@ -1427,10 +1447,7 @@ impl TailApp {
         let drag = DraggedTab { id: id.clone(), title: title.clone() };
         let ctx_id = id.clone();
         let me = cx.entity().downgrade();
-        let path_for_menu = match &s.spec {
-            SourceSpec::File { path } => Some(path.clone()),
-            _ => None,
-        };
+        let path_for_menu = matches!(s.spec, SourceSpec::File { .. } | SourceSpec::Rotating { .. }).then_some(());
 
         h_flex()
             .id(SharedString::from(format!("tab-{}", s.id)))
@@ -1452,7 +1469,7 @@ impl TailApp {
             .when(active, |d| d.bg(theme.tab_active).when(!vertical, |d| d.border_t_2().border_color(theme.primary)).when(vertical, |d| d.border_l_2().border_color(theme.primary)))
             .when(!active, |d| d.hover(|d| d.bg(theme.list_hover)))
             .child(
-                Icon::new(Self::kind_icon(&s.spec))
+                Self::kind_icon(&s.spec)
                     .xsmall()
                     .text_color(if problem { theme.danger } else if connecting { theme.warning } else if on_screen { theme.primary } else { theme.muted_foreground }),
             )
@@ -1546,6 +1563,7 @@ impl TailApp {
                 .menu("Open file…", Box::new(OpenFile))
                 .menu("Open remote log (SSH)…", Box::new(OpenRemote))
                 .menu("Run local command…", Box::new(OpenCommand))
+                .menu("Open rotating log (newest matching file)…", Box::new(OpenRotating))
                 .menu("Reopen closed tab", Box::new(ReopenClosedTab))
                 .separator()
                 .menu("Open a workspace in a new window…", Box::new(OpenWorkspace));
@@ -2095,7 +2113,7 @@ impl TailApp {
                 .border_b_1()
                 .border_color(theme.border)
                 .text_xs()
-                .when_some(s, |d, s| d.child(Icon::new(Self::kind_icon(&s.spec)).xsmall().text_color(theme.muted_foreground)))
+                .when_some(s, |d, s| d.child(Self::kind_icon(&s.spec).xsmall().text_color(theme.muted_foreground)))
                 .child(div().flex_1().min_w_0().truncate().text_color(if focused { theme.foreground } else { theme.muted_foreground }).font_weight(if focused { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(title))
                 .when_some(status.filter(|st| *st != Status::Live), |d, st| d.child(div().text_color(if st.is_problem() { theme.danger } else { theme.muted_foreground }).truncate().max_w(px(260.)).child(st.label())))
                 .when_some(view.clone().zip(session.cloned()), |d, (v, id)| d.children(self.view_buttons(pane as usize, &v, &id, cx)))
@@ -2126,7 +2144,7 @@ impl TailApp {
                 .context_menu({
                     let me = cx.entity().downgrade();
                     let id = session.cloned();
-                    let is_file = matches!(s.map(|s| &s.spec), Some(SourceSpec::File { .. }));
+                    let is_file = matches!(s.map(|s| &s.spec), Some(SourceSpec::File { .. } | SourceSpec::Rotating { .. }));
                     move |menu: PopupMenu, _, _| pane_header_menu(menu, me.clone(), pane, id.clone(), is_file, multi)
                 })
         };
@@ -2151,6 +2169,7 @@ impl TailApp {
                             .child(Button::new(("e-file", pane as usize)).small().outline().icon(IconName::FileText).label("Open file…").on_click(cx.listener(move |_, _, w, cx| crate::dialogs::open_file(Some(pane), w, cx))))
                             .child(Button::new(("e-remote", pane as usize)).small().outline().icon(IconName::Globe).label("Remote log…").on_click(cx.listener(move |this, _, w, cx| crate::dialogs::open_remote(this, Some(pane), w, cx))))
                             .child(Button::new(("e-cmd", pane as usize)).small().outline().icon(IconName::SquareTerminal).label("Command…").on_click(cx.listener(move |this, _, w, cx| crate::dialogs::open_command(this, Some(pane), w, cx))))
+                            .child(Button::new(("e-rot", pane as usize)).small().outline().icon(Icon::empty().path("icons/file-clock.svg")).label("Rotating log…").tooltip("The newest file matching a pattern, e.g. catalina.*.log: switches when a new one appears").on_click(cx.listener(move |this, _, w, cx| crate::dialogs::open_rotating(this, Some(pane), w, cx))))
                             .when(!self.ws.sessions.is_empty(), |d| d.child(self.pane_open_menu(pane, false, cx))),
                     )
                     .child("or click a tab, or drag one here")
@@ -2238,7 +2257,7 @@ impl TailApp {
             && let (Some(s), Some(l)) = (self.ws.session(&id), self.live.get(&id))
         {
             let snap = l.source.snapshot();
-            left.push(s.describe());
+            left.push(self.describe(s));
             left.push(snap.status.label());
             right.push(format!("{} lines", fmt_num(snap.dropped_lines + snap.line_count)));
             right.push(fmt_bytes(snap.bytes));
@@ -2335,7 +2354,7 @@ fn toggle_tab_position(cx: &mut App) {
 
 /// Open-file / remote / command items that target one pane.
 fn pane_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, pane: PaneId) -> PopupMenu {
-    let (m1, m2, m3) = (me.clone(), me.clone(), me);
+    let (m1, m2, m3, m4) = (me.clone(), me.clone(), me.clone(), me);
     menu.item(PopupMenuItem::new("Open file here…").on_click(move |_, window, cx| {
         let _ = m1.update(cx, |_, cx| crate::dialogs::open_file(Some(pane), window, cx));
     }))
@@ -2344,6 +2363,9 @@ fn pane_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, pane: PaneId) -> Po
     }))
     .item(PopupMenuItem::new("Run command here…").on_click(move |_, window, cx| {
         let _ = m3.update(cx, |this, cx| crate::dialogs::open_command(this, Some(pane), window, cx));
+    }))
+    .item(PopupMenuItem::new("Open rotating log here…").on_click(move |_, window, cx| {
+        let _ = m4.update(cx, |this, cx| crate::dialogs::open_rotating(this, Some(pane), window, cx));
     }))
 }
 
@@ -2371,13 +2393,13 @@ fn session_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, id: SessionId, i
         return m;
     }
     m.item(mk("Copy path", |this, id, _, cx| {
-        if let Some(Session { spec: SourceSpec::File { path }, .. }) = this.ws.session(id) {
+        if let Some(path) = this.shown_file(id) {
             cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
         }
     }))
     .item(mk("Reveal in Explorer", |this, id, _, cx| {
-        if let Some(Session { spec: SourceSpec::File { path }, .. }) = this.ws.session(id) {
-            cx.reveal_path(path);
+        if let Some(path) = this.shown_file(id) {
+            cx.reveal_path(&path);
         }
     }))
 }
@@ -2586,6 +2608,7 @@ impl Render for TailApp {
             .on_action(cx.listener(|_, _: &OpenFile, window, cx| crate::dialogs::open_file(None, window, cx)))
             .on_action(cx.listener(|this, _: &OpenRemote, window, cx| crate::dialogs::open_remote(this, None, window, cx)))
             .on_action(cx.listener(|this, _: &OpenCommand, window, cx| crate::dialogs::open_command(this, None, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenRotating, window, cx| crate::dialogs::open_rotating(this, None, window, cx)))
             .on_action(cx.listener(|_, _: &OpenWorkspace, _, _| crate::instance::launch_another()))
             .on_action(cx.listener(|this, _: &ManageHosts, window, cx| crate::dialogs::manage_hosts(this, window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
@@ -2697,6 +2720,7 @@ impl TailApp {
             _ => None,
         };
         Some(crate::info::InfoData {
+            current_file: self.shown_file(id),
             title: self.title_of(&s),
             snapshot: l.map(|l| l.source.snapshot()),
             opened_at: l.map(|l| l.opened_at.clone()).unwrap_or_else(|| "not running".into()),

@@ -24,6 +24,11 @@ A fast log tail viewer for Windows 11.
 - Remote logs over SSH: host profiles (password or key file, secrets in Windows Credential Manager),
   command snippets with `{placeholders}`, host-key check, automatic reconnect.
 - Local command tabs (output of any command, e.g. `kubectl logs -f`).
+- Rotating logs whose name changes, e.g. TomEE's `catalina.2026-11-18.log`: give a folder and a
+  pattern (`catalina.*.log`) and the tab follows the last matching file in name order, switching to
+  the next one when it appears (at midnight, or while the PC was asleep). + menu › Open rotating
+  log, or "Rotating log…" in an empty pane; "Pick a file…" fills in the folder and a pattern made
+  from the file's name.
 - Light, Dark and Dim (soft dark) themes, follow-system, and extra themes as JSON files. Pick one
   from the theme button in the title bar.
 - Theme editor (Settings › Themes): start from any theme, change colours with a live preview, save.
@@ -227,6 +232,11 @@ dropped when full) and deleted when the tab closes.
   alone would miss lines.
 - Once a second the path is checked: a different file under the same name (rotation) is reopened, a
   missing file is waited for, a smaller size means truncation and a reload.
+- Rotating logs: once a second the folder is listed and the last name matching the pattern is picked
+  (ignoring case; digit runs compare as numbers, so `app.9.log` < `app.10.log`). A different file than
+  the one shown replaces it (the tab starts over). If nothing matches, the tab waits and says so. File
+  names are used, not the "last modified" time, which Windows does not keep current while the logger
+  has the file open.
 - Only every 64th line offset is kept: about 2 MB of index for a 1 GB / 9 M line file. While a big file
   is indexed, its last lines are shown immediately.
 - Screen updates are batched (at most every 100 ms). When visible logs grow faster than the busy-log
