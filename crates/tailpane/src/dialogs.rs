@@ -403,10 +403,13 @@ impl RemoteForm {
             let e = match old.get(&n) {
                 Some(e) => e.clone(),
                 None => {
-                    let init = self.remembered.get(&n).cloned().unwrap_or_else(|| if n == "lines" { "200".into() } else { String::new() });
+                    let init = self.remembered.get(&n).cloned().unwrap_or_else(|| if n == "lines" || n == "tail" { "200".into() } else { String::new() });
                     let ph = match n.as_str() {
                         "path" => r"Remote file, e.g. C:\inetpub\logs\app.log or /var/log/app.log".to_string(),
                         "lines" => "Lines of history to load first".to_string(),
+                        "folder" => r"Remote folder, e.g. C:\tomee\logs".to_string(),
+                        "pattern" => "File name pattern, e.g. catalina.*.log (* = any text, ? = one character)".to_string(),
+                        "tail" => "Lines of history to load (also after a reconnect or a switch)".to_string(),
                         other => format!("Value for {{{other}}}"),
                     };
                     let e = cx.new(|cx| InputState::new(window, cx).default_value(init).placeholder(ph));

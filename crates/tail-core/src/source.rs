@@ -734,6 +734,23 @@ impl LogSource {
         Ok(())
     }
 
+    /// Starts over on an empty spool (the stream asked for a reset, e.g. a
+    /// rotating log moved to its next file): reported as a rotation.
+    pub(crate) fn restart_spool(&self, new_path: &Path) -> io::Result<()> {
+        let mut i = self.inner.lock();
+        let status = i.status.clone();
+        let enc = i.index.encoding();
+        self.open_into(&mut i, new_path, ResetReason::Rotated)?;
+        i.index = LineIndex::new(enc, 0);
+        i.bom = 0;
+        i.detect_pending = false;
+        i.status = status;
+        i.initial_target = None;
+        drop(i);
+        self.bump();
+        Ok(())
+    }
+
     /// Line number at or after byte offset `off` that starts a block, with its offset.
     pub(crate) fn block_at_or_after(&self, off: u64) -> Option<(u64, u64)> {
         let i = self.inner.lock();
@@ -898,20 +915,119 @@ struct SpoolState {
     /// Last byte written was not a newline.
     mid_line: bool,
     generation: u32,
+    /// Start of a control sequence cut off at the end of the last write.
+    carry: Vec<u8>,
+}
+
+/// In-band control sequence a stream can print: `ESC ] tailpane;reset;NAME BEL`
+/// clears the tab and starts over (NAME, optional, is shown in a marker line).
+/// Used by rotating-log scripts when they move to the next file.
+pub const CONTROL_PREFIX: &[u8] = b"\x1b]tailpane;";
+const CONTROL_MAX: usize = 1024;
+
+enum Piece {
+    Data(Vec<u8>),
+    Reset(Option<String>),
+}
+
+/// Splits stream output into data and control sequences. `carry` holds an
+/// incomplete sequence (or the start of one) for the next call.
+fn split_controls(carry: &mut Vec<u8>, data: &[u8]) -> Vec<Piece> {
+    let mut buf = std::mem::take(carry);
+    buf.extend_from_slice(data);
+    let mut out = Vec::new();
+    let mut rest: &[u8] = &buf;
+    loop {
+        let Some(i) = rest.windows(CONTROL_PREFIX.len()).position(|w| w == CONTROL_PREFIX) else {
+            // Keep a possible start of a sequence for the next write.
+            let keep = (1..CONTROL_PREFIX.len()).rev().find(|&k| rest.ends_with(&CONTROL_PREFIX[..k])).unwrap_or(0);
+            let (data, tail) = rest.split_at(rest.len() - keep);
+            if !data.is_empty() {
+                out.push(Piece::Data(data.to_vec()));
+            }
+            carry.extend_from_slice(tail);
+            break;
+        };
+        if i > 0 {
+            out.push(Piece::Data(rest[..i].to_vec()));
+        }
+        let body = &rest[i + CONTROL_PREFIX.len()..];
+        let Some(end) = body.iter().position(|&b| b == 0x07) else {
+            if body.len() > CONTROL_MAX {
+                // Not one of ours after all: pass it on as text.
+                out.push(Piece::Data(rest[i..].to_vec()));
+            } else {
+                carry.extend_from_slice(&rest[i..]);
+            }
+            break;
+        };
+        let cmd = String::from_utf8_lossy(&body[..end]).into_owned();
+        if let Some(arg) = cmd.strip_prefix("reset") {
+            let name = arg.strip_prefix(';').map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+            out.push(Piece::Reset(name));
+        }
+        // Unknown commands are dropped. A line break right after belongs to the sequence.
+        let mut next = &body[end + 1..];
+        if next.starts_with(b"\r\n") {
+            next = &next[2..];
+        } else if next.starts_with(b"\n") {
+            next = &next[1..];
+        }
+        rest = next;
+    }
+    out
 }
 
 impl StreamWriter {
     pub(crate) fn create(source: Arc<LogSource>, path: PathBuf) -> io::Result<Self> {
         let file = create_spool(&path)?;
         source.attach_spool(&path)?;
-        Ok(StreamWriter { source, state: Mutex::new(SpoolState { file, path, size: 0, mid_line: false, generation: 0 }) })
+        Ok(StreamWriter { source, state: Mutex::new(SpoolState { file, path, size: 0, mid_line: false, generation: 0, carry: Vec::new() }) })
     }
 
     pub fn source(&self) -> &Arc<LogSource> {
         &self.source
     }
 
+    /// Appends output. Control sequences in it (see [`CONTROL_PREFIX`]) are
+    /// carried out instead of shown.
     pub fn append(&self, data: &[u8]) -> io::Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let pieces = split_controls(&mut self.state.lock().carry, data);
+        for p in pieces {
+            match p {
+                Piece::Data(d) => self.append_raw(&d)?,
+                Piece::Reset(name) => {
+                    self.reset()?;
+                    if let Some(n) = name {
+                        self.marker(&format!("now {n}"))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Clears the stream: the tab starts over on an empty buffer.
+    pub fn reset(&self) -> io::Result<()> {
+        let mut st = self.state.lock();
+        st.generation += 1;
+        let new_path = st.path.with_extension(format!("{}.spool", st.generation));
+        let nf = create_spool(&new_path)?;
+        let old = std::mem::replace(&mut st.path, new_path.clone());
+        st.file = nf;
+        st.size = 0;
+        st.mid_line = false;
+        self.source.restart_spool(&new_path)?;
+        if self.source.spool_path.as_deref() != Some(old.as_path()) {
+            let _ = std::fs::remove_file(old);
+        }
+        Ok(())
+    }
+
+    fn append_raw(&self, data: &[u8]) -> io::Result<()> {
         if data.is_empty() {
             return Ok(());
         }
@@ -933,7 +1049,7 @@ impl StreamWriter {
         let mid = self.state.lock().mid_line;
         let ts = crate::time::local_hms();
         let line = format!("{}── {ts} {text} ──\n", if mid { "\n" } else { "" });
-        self.append(line.as_bytes())
+        self.append_raw(line.as_bytes())
     }
 
     pub fn set_status(&self, s: Status) {

@@ -1024,6 +1024,22 @@ impl TailApp {
     }
 
     /// Restarts a session's feed (reconnect a remote, re-run a command, reopen a file).
+    /// Restarts every tab (or only those shown in a pane): files are reopened,
+    /// commands run again, SSH logs reconnect.
+    pub fn restart_tabs(&mut self, on_screen_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<SessionId> = self.ws.sessions.iter().filter(|s| !on_screen_only || self.ws.layout.pane_of(&s.id).is_some()).map(|s| s.id.clone()).collect();
+        let n = ids.len();
+        for id in &ids {
+            self.restart_session(id, window, cx);
+        }
+        let what = if on_screen_only { "on screen" } else { "in this workspace" };
+        window.push_notification(Notification::info(match n {
+            0 => format!("No tabs {what} to restart"),
+            1 => format!("Restarted 1 tab {what}"),
+            _ => format!("Restarted {n} tabs {what}"),
+        }), cx);
+    }
+
     pub fn restart_session(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.ws.session(id).cloned() else { return };
         if let Some(l) = self.live.remove(id) {
@@ -1565,6 +1581,9 @@ impl TailApp {
                 .menu("Run local command…", Box::new(OpenCommand))
                 .menu("Open rotating log (newest matching file)…", Box::new(OpenRotating))
                 .menu("Reopen closed tab", Box::new(ReopenClosedTab))
+                .separator()
+                .menu("Restart tabs on screen", Box::new(RestartTabsOnScreen))
+                .menu("Restart all tabs", Box::new(RestartAllTabs))
                 .separator()
                 .menu("Open a workspace in a new window…", Box::new(OpenWorkspace));
             if !recent.is_empty() {
@@ -2618,6 +2637,8 @@ impl Render for TailApp {
             }))
             .on_action(cx.listener(|this, _: &NextTab, w, cx| this.cycle_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.cycle_tab(-1, w, cx)))
+            .on_action(cx.listener(|this, _: &RestartAllTabs, w, cx| this.restart_tabs(false, w, cx)))
+            .on_action(cx.listener(|this, _: &RestartTabsOnScreen, w, cx| this.restart_tabs(true, w, cx)))
             .on_action(cx.listener(|this, _: &ReopenClosedTab, w, cx| {
                 if let Some(s) = this.closed.pop() {
                     this.add_session(s, None, w, cx);

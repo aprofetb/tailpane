@@ -19,6 +19,15 @@ New:
   pane menu; "Pick a file…" fills in the folder and a pattern made from the file's name, and the form
   shows which file would be followed. The status bar, tab tooltip and session info name the file
   followed now; Edit… changes the folder or pattern.
+- The same for remote logs: a new built-in SSH snippet "PowerShell: newest file matching a pattern
+  (follows rotation)" with `{folder}`, `{pattern}` and `{tail}`. A script on the Windows server follows
+  the last matching file in name order and moves to the next one when it appears; the tab starts over
+  with a "now <file>" line. After a reconnect (e.g. the PC woke up) the tab starts over with the last
+  `{tail}` lines of the newest file, so it never stays on yesterday's file. Existing snippet lists get
+  it once (a built-in snippet you delete stays deleted).
+- Commands (SSH or local) can clear their tab by printing `ESC ] tailpane;reset;NAME BEL`.
+- + menu: Restart tabs on screen, Restart all tabs (no keys by default; assign them in Settings ›
+  Keyboard shortcuts).
 
 Fixes:
 

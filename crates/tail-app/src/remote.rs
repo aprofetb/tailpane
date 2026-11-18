@@ -113,7 +113,15 @@ pub fn render_template(template: &str, params: &HashMap<String, String>) -> Stri
     out
 }
 
-/// Snippets offered on first run.
+/// Id of the preset that follows rotating logs on a Windows host.
+pub const ROTATING_PS: &str = "ps-rotating";
+
+/// Presets of the first versions: hosts files without `seen_presets` have seen these.
+fn first_presets() -> Vec<String> {
+    ["ps-get-content", "posix-tail", "journalctl", "docker-logs"].map(String::from).to_vec()
+}
+
+/// Snippets offered on first run (later additions are added once to existing lists).
 pub fn preset_snippets() -> Vec<Snippet> {
     let s = |id: &str, name: &str, template: &str, description: &str| Snippet { id: id.into(), name: name.into(), template: template.into(), description: description.into() };
     vec![
@@ -122,6 +130,14 @@ pub fn preset_snippets() -> Vec<Snippet> {
             "PowerShell: Get-Content -Wait",
             r#"powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Content -LiteralPath '{path}' -Tail {lines} -Wait""#,
             "Windows host (e.g. Bitvise SSH Server). Forces UTF-8 output.",
+        ),
+        s(
+            ROTATING_PS,
+            "PowerShell: newest file matching a pattern (follows rotation)",
+            r#"powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d='{folder}'; $p='{pattern}'; $n=[int]'{tail}'; $o=[Console]::Out; $cur=''; $fs=$null; $rd=$null; $part=''; $k=0; $said=$false; while($true){ if($k % 2 -eq 0){ $f=Get-ChildItem -LiteralPath $d -Filter $p -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $p } | Sort-Object { [regex]::Replace($_.Name.ToLower(),'\d+',{ $args[0].Value.PadLeft(20,'0') }) } | Select-Object -Last 1; if($f -and $f.FullName -ne $cur){ if($rd){ $rd.Dispose() }; $first=($cur -eq ''); $cur=$f.FullName; $o.Write([char]27+']tailpane;reset;'+$f.Name+[char]7+[char]10); $fs=[IO.File]::Open($cur,'Open','Read','ReadWrite,Delete'); $len=$fs.Length; $rd=New-Object IO.StreamReader($fs,[Text.Encoding]::Default,$true); $part=''; if($first){ if($n -gt 0){ Get-Content -LiteralPath $cur -Tail $n | ForEach-Object { $o.WriteLine($_) } }; $fs.Position=$len; $rd.DiscardBufferedData() } } elseif(-not $f -and -not $cur -and -not $said){ $o.WriteLine('waiting for a file matching '+$p+' in '+$d); $said=$true } }; $k++; if($rd){ if($fs.Length -lt $fs.Position){ $fs.Position=0; $rd.DiscardBufferedData(); $part='' }; $t=$rd.ReadToEnd(); if($t){ $t=$part+$t; $i=$t.LastIndexOf([char]10); if($i -ge 0){ $o.Write($t.Substring(0,$i+1)); $part=$t.Substring($i+1) } else { $part=$t } } }; Start-Sleep -Milliseconds 500 }""#,
+            "Windows host. For logs whose name changes (catalina.2026-11-18.log): follows the last file, in name order, \
+             matching {pattern} in {folder}, and switches to the next one when it appears (the tab starts over). \
+             After a reconnect (e.g. the PC woke up) the tab also starts over with the last {tail} lines of the newest file.",
         ),
         s("posix-tail", "POSIX: tail -F", "tail -n {lines} -F '{path}'", "Linux/macOS host. Follows across rotation."),
         s("journalctl", "journalctl -f", "journalctl -f -n {lines} -u {unit}", "systemd unit logs."),
@@ -134,17 +150,38 @@ pub fn preset_snippets() -> Vec<Snippet> {
 pub struct HostsFile {
     pub hosts: Vec<HostProfile>,
     pub snippets: Vec<Snippet>,
+    /// Presets already offered: a new preset is added to the list once, and
+    /// one the user deleted does not come back.
+    #[serde(default = "first_presets")]
+    pub seen_presets: Vec<String>,
 }
 
 impl Default for HostsFile {
     fn default() -> Self {
-        HostsFile { hosts: Vec::new(), snippets: preset_snippets() }
+        let snippets = preset_snippets();
+        let seen_presets = snippets.iter().map(|s| s.id.clone()).collect();
+        HostsFile { hosts: Vec::new(), snippets, seen_presets }
     }
 }
 
 impl HostsFile {
     pub fn load() -> HostsFile {
-        crate::store::load_or_default(&crate::paths::hosts_file())
+        let mut h: HostsFile = crate::store::load_or_default(&crate::paths::hosts_file());
+        h.add_new_presets();
+        h
+    }
+
+    /// Adds presets that came with a newer version (once each).
+    pub fn add_new_presets(&mut self) {
+        for p in preset_snippets() {
+            if self.seen_presets.contains(&p.id) {
+                continue;
+            }
+            self.seen_presets.push(p.id.clone());
+            if !self.snippets.iter().any(|s| s.id == p.id) {
+                self.snippets.push(p);
+            }
+        }
     }
     pub fn save(&self) -> anyhow::Result<()> {
         crate::store::save(&crate::paths::hosts_file(), self)
@@ -160,6 +197,32 @@ impl HostsFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_presets_are_added_once_and_deleted_ones_stay_deleted() {
+        // A hosts file from an older version: the first presets, one deleted.
+        let mut old: HostsFile = serde_json::from_str(r#"{"hosts":[],"snippets":[{"id":"posix-tail","name":"x","template":"tail -F '{path}'"}]}"#).unwrap();
+        old.add_new_presets();
+        assert!(old.snippet(ROTATING_PS).is_some());
+        assert!(old.snippet("ps-get-content").is_none(), "deleted before: stays deleted");
+        let n = old.snippets.len();
+        // Deleting the new one is remembered too.
+        old.snippets.retain(|s| s.id != ROTATING_PS);
+        let mut back: HostsFile = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        back.add_new_presets();
+        assert_eq!(back.snippets.len(), n - 1);
+        // A first run has them all.
+        assert!(HostsFile::default().snippet(ROTATING_PS).is_some());
+    }
+
+    #[test]
+    fn rotating_preset_has_folder_pattern_and_tail() {
+        let s = preset_snippets().into_iter().find(|s| s.id == ROTATING_PS).unwrap();
+        assert_eq!(s.placeholders(), ["folder", "pattern", "tail"]);
+        let p: HashMap<String, String> = [("folder".into(), r"C:\tomee's logs".into()), ("pattern".into(), "catalina.*.log".into()), ("tail".into(), "300".into())].into();
+        let cmd = render_template(&s.template, &p);
+        assert!(cmd.contains(r"$d='C:\tomee''s logs'; $p='catalina.*.log'; $n=[int]'300';"), "{cmd}");
+    }
 
     #[test]
     fn template_placeholders_and_render() {

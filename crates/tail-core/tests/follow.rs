@@ -272,6 +272,33 @@ fn stream_spool_compacts_and_keeps_newest() {
 }
 
 #[test]
+fn stream_reset_sequence_clears_and_names_the_new_file() {
+    let eng = Engine::new();
+    let w = eng.open_stream("rotating", SourceOptions { strip_ansi: false, ..fast_opts() }).unwrap();
+    let s = w.source().clone();
+    w.append(b"old 1\nold 2\n").unwrap();
+    wait_for("old", || lines(&s) == ["old 1", "old 2"]);
+    let epoch = s.snapshot().reset_epoch;
+    // The sequence is cut across two writes, with text before and after it.
+    w.append(b"old 3\n\x1b]tailpane;re").unwrap();
+    w.append(b"set;catalina.2026-11-19.log\x07\nnew 1\n").unwrap();
+    wait_for("reset", || s.snapshot().reset_epoch > epoch);
+    wait_for("new content", || lines(&s).len() == 2);
+    let l = lines(&s);
+    assert!(l[0].starts_with("── ") && l[0].ends_with(" now catalina.2026-11-19.log ──"), "{l:?}");
+    assert_eq!(l[1], "new 1");
+    assert_eq!(s.snapshot().last_reset, ResetReason::Rotated);
+    // Something that only looks like the start of a sequence is kept as text.
+    w.append(b"a \x1b]tail").unwrap();
+    w.append(b"x b\n").unwrap();
+    wait_for("text kept", || lines(&s).len() == 3);
+    assert_eq!(lines(&s)[2].as_str(), "a \u{1b}]tailx b");
+    // Unknown commands are dropped; text goes on.
+    w.append(b"\x1b]tailpane;other\x07\nnew 2\n").unwrap();
+    wait_for("new 2", || lines(&s).last().map(String::as_str) == Some("new 2"));
+}
+
+#[test]
 fn local_command_stream() {
     let eng = Engine::new();
     let w = eng.open_stream("cmd", fast_opts()).unwrap();

@@ -112,6 +112,8 @@ copy the displayed text (tabs as spaces); whole-line selections copy the origina
 panes selection is by whole lines. Right-click for a menu. Middle-click a tab
 to close it, right-click a tab for edit, rename, encoding, reconnect, copy path, reveal in Explorer, etc.
 Right-click a pane header for the same tab actions plus pane ones (open here, split, close pane).
+The + menu also has Restart tabs on screen and Restart all tabs (files reopen, commands run again,
+SSH logs reconnect); give them keys in Settings › Keyboard shortcuts if you use them often.
 Scrolling up pauses following; scrolling back to the end resumes it.
 
 ## Floating copies and picture in picture
@@ -155,7 +157,19 @@ Built-in snippets (editable in Settings › Remote):
 
 - PowerShell (Windows hosts such as Bitvise SSH Server):
   `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Content -LiteralPath '{path}' -Tail {lines} -Wait"`
+- PowerShell, newest file matching a pattern (follows rotation): for logs whose name changes, such
+  as TomEE's `catalina.2026-11-18.log`. Parameters `{folder}`, `{pattern}` (`catalina.*.log`) and
+  `{tail}` (lines of history). A script on the server checks the folder once a second, follows the last
+  matching file in name order (not by "last modified", which Windows does not keep current while the
+  logger has the file open) and moves to the next file when it appears: the tab starts over with a
+  "now catalina.2026-11-19.log" line. After a reconnect (e.g. when the PC wakes up) the tab also
+  starts over, with the last `{tail}` lines of the newest file. Works in a local command tab too.
 - POSIX: `tail -n {lines} -F '{path}'`, plus `journalctl -f` and `docker logs -f`.
+
+New built-in snippets are added once to an existing list; a built-in snippet you delete stays deleted.
+
+Any command can clear its tab by printing `ESC ] tailpane;reset;NAME BEL` (NAME optional, shown in a
+marker line); the rotating snippet uses this when it moves to the next file.
 
 ## Themes
 

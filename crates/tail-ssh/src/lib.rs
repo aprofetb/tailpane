@@ -361,3 +361,19 @@ pub fn reconnect_params(params: &std::collections::HashMap<String, String>) -> s
     }
     p
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    #[test]
+    fn reconnect_zeroes_lines_but_keeps_tail() {
+        // `lines`: the plain snippets skip old output after a reconnect.
+        // `tail`: the rotating-log snippet starts over with the last lines.
+        let p: HashMap<String, String> = [("lines".into(), "200".into()), ("tail".into(), "300".into()), ("path".into(), "x".into())].into();
+        let r = super::reconnect_params(&p);
+        assert_eq!(r["lines"], "0");
+        assert_eq!(r["tail"], "300");
+        assert_eq!(r["path"], "x");
+    }
+}
