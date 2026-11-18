@@ -5,7 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tail_app::remote::{AuthMethod, render_template_readable};
+use tail_app::remote::{AuthMethod, render_template, render_template_readable};
 use tail_app::{Session, SessionId, SourceSpec};
 use tail_core::Snapshot;
 
@@ -68,8 +68,15 @@ pub fn open(app: &mut TailApp, id: SessionId, window: &mut Window, cx: &mut Cont
 /// One "label: value" row, with an optional copy button.
 fn row(label: &'static str, value: impl Into<SharedString>, copy: bool, mono: bool, cx: &App) -> AnyElement {
     let value: SharedString = value.into();
+    row_copying(label, value.clone(), if copy { Some(value) } else { None }, mono, cx)
+}
+
+/// A row whose copy button copies `copied` (e.g. the command as sent, while
+/// the row shows it readable).
+fn row_copying(label: &'static str, value: SharedString, copied: Option<SharedString>, mono: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let v2 = value.clone();
+    let copy = copied.is_some();
+    let v2 = copied.unwrap_or_default();
     h_flex()
         .w_full()
         .gap_3()
@@ -165,7 +172,7 @@ impl Render for InfoView {
                     Some(h) => {
                         rows.push(row("Host profile", h.name.clone(), false, false, cx));
                         rows.push(row("Address", format!("{}:{}", h.host, h.port), true, true, cx));
-                        rows.push(row("User", h.user.clone(), false, true, cx));
+                        rows.push(row("User", h.user.clone(), true, true, cx));
                         rows.push(row(
                             "Authentication",
                             match &h.auth {
@@ -185,16 +192,18 @@ impl Render for InfoView {
                 let mut ps: Vec<String> = params.iter().map(|(k, v)| format!("{k} = {v}")).collect();
                 ps.sort();
                 if !ps.is_empty() {
-                    rows.push(row("Parameters", ps.join("\n"), false, true, cx));
+                    rows.push(row("Parameters", ps.join("\n"), true, true, cx));
                 }
-                rows.push(row("Command run", render_template_readable(template, params), true, true, cx));
-                rows.push(row("On reconnect", render_template_readable(template, &tail_ssh::reconnect_params(params)), true, true, cx));
+                // Shown readable; the copy button copies the command as sent.
+                let again = tail_ssh::reconnect_params(params);
+                rows.push(row_copying("Command run", render_template_readable(template, params).into(), Some(render_template(template, params).into()), true, cx));
+                rows.push(row_copying("On reconnect", render_template_readable(template, &again).into(), Some(render_template(template, &again).into()), true, cx));
                 rows.push(row("Output buffer", format!("up to {} MB on disk (oldest half dropped when full)", d.spool_cap_mb), false, false, cx));
             }
             SourceSpec::Command { command_line } => {
                 rows.push(section("Command", cx));
                 rows.push(row("Command line", command_line.clone(), true, true, cx));
-                rows.push(row("Runs as", format!("cmd.exe /D /S /C \"{command_line}\" (no window)"), false, true, cx));
+                rows.push(row("Runs as", format!("cmd.exe /D /S /C \"{command_line}\" (no window)"), true, true, cx));
                 rows.push(row("Output buffer", format!("up to {} MB on disk (oldest half dropped when full)", d.spool_cap_mb), false, false, cx));
             }
         }

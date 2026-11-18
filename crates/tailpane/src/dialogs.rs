@@ -12,7 +12,7 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tail_app::credentials;
-use tail_app::remote::{AuthMethod, HostProfile, HostsFile, SCRIPT_BLOCK, Snippet, render_template_readable};
+use tail_app::remote::{AuthMethod, HostProfile, HostsFile, SCRIPT_BLOCK, Snippet, render_template, render_template_readable};
 use tail_app::{PaneId, Session, SessionId, SourceSpec};
 use tail_ssh::HostKeyStatus;
 
@@ -511,6 +511,7 @@ impl Render for RemoteForm {
         let template = self.template.read(cx).value();
         let encoded = template.contains(SCRIPT_BLOCK);
         let preview = render_template_readable(&template, &self.values(cx));
+        let sent = render_template(&template, &self.values(cx));
         let params = self.params.iter().map(|(k, e)| v_flex().gap_0p5().child(div().text_xs().text_color(theme.muted_foreground).child(format!("{{{k}}}"))).child(Input::new(e).small()));
         v_flex()
             .gap_3()
@@ -519,7 +520,25 @@ impl Render for RemoteForm {
             .child(v_flex().gap_1().child(field_label("Command (sent to the server as is)", cx)).child(Input::new(&self.template).small()))
             .children(params)
             .child(v_flex().gap_1().child(field_label("Tab title", cx)).child(Input::new(&self.title).small()))
-            .child(v_flex().gap_1().child(field_label("Will run", cx)).child(div().font_family("Cascadia Mono").text_xs().p_2().rounded(px(4.)).bg(theme.muted).child(preview)))
+            .child(
+                v_flex().gap_1().child(field_label("Will run", cx)).child(
+                    h_flex()
+                        .items_start()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(4.))
+                        .bg(theme.muted)
+                        .child(div().flex_1().min_w_0().font_family("Cascadia Mono").text_xs().child(preview))
+                        .child(
+                            Button::new("copy-will-run")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Copy)
+                                .tooltip(if encoded { "Copy the command as sent (script base64-encoded)" } else { "Copy" })
+                                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(sent.clone()))),
+                        ),
+                ),
+            )
             .when(encoded, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child("The {script: …} part is sent base64-encoded and decoded on the server, so the server's shell (cmd or PowerShell) passes it unchanged.")))
             .child(div().text_xs().text_color(theme.muted_foreground).child("Output only: the command runs without a terminal. After a dropped connection Tailpane reconnects and runs it again with {lines} = 0."))
     }

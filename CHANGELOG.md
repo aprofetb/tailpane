@@ -32,6 +32,9 @@ New:
 - Commands (SSH or local) can clear their tab by printing `ESC ] tailpane;reset;NAME BEL`.
 - + menu: Restart tabs on screen, Restart all tabs (no keys by default; assign them in Settings ›
   Keyboard shortcuts).
+- Copy buttons on the remote log form's "Will run" preview and on every command, path and parameter
+  row of the session info. For commands they copy the command exactly as sent (a `{script: ...}`
+  block base64-encoded), ready to paste into a terminal on the server.
 
 Fixes:
 
