@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Performance:
+
+- Idle CPU is about a tenth of what it was: an open window with nothing changing no longer wakes up
+  at every screen refresh (120 times a second on a 120 Hz display). Measured with 10 files open:
+  1.1-1.6 % of a core before, 0.1-0.2 % after. The window still updates at once when a log grows or
+  you move the mouse or type. This is a change to GPUI's Windows backend, kept in `vendor/`
+  (see `vendor/README.md`).
+
 New:
 
 - Edit a tab's source on the spot: Edit… in the session info dialog and in the tab menu opens the

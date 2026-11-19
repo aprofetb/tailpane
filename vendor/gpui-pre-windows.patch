@@ -1,0 +1,219 @@
+diff -ru --strip-trailing-cr a/src/direct_manipulation.rs b/src/direct_manipulation.rs
+--- a/src/direct_manipulation.rs	2006-07-23 21:21:28.000000000 -0400
++++ b/src/direct_manipulation.rs	2026-11-18 22:50:55.903571300 -0500
+@@ -111,6 +111,16 @@
+         }
+     }
+ 
++    /// Tailpane patch: a gesture (or its inertia) is in progress, so the
++    /// viewport needs `update` at every frame.
++    pub fn is_active(&self) -> bool {
++        match unsafe { self.viewport.GetStatus() } {
++            Ok(status) => status == DIRECTMANIPULATION_RUNNING || status == DIRECTMANIPULATION_INERTIA,
++            // Unknown: keep frames coming rather than stall a gesture.
++            Err(_) => true,
++        }
++    }
++
+     pub fn drain_events(&self) -> Vec<PlatformInput> {
+         std::mem::take(&mut *self.pending_events.borrow_mut())
+     }
+diff -ru --strip-trailing-cr a/src/events.rs b/src/events.rs
+--- a/src/events.rs	2006-07-23 21:21:28.000000000 -0400
++++ b/src/events.rs	2026-11-18 22:50:55.905173900 -0500
+@@ -267,6 +267,8 @@
+             self.state
+                 .invalidate_devices
+                 .store(true, std::sync::atomic::Ordering::Release);
++            // The vsync thread recreates the devices: it must not sleep on this.
++            crate::frame_demand::wake_vsync_thread();
+         }
+         if let Some(mut callback) = self.state.callbacks.resize.take() {
+             callback(new_logical_size, scale_factor);
+@@ -1346,6 +1348,8 @@
+ 
+     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
+         self.state.direct_manipulation.on_pointer_hit_test(wparam);
++        // A touchpad gesture may begin: its viewport is updated at every frame.
++        self.state.frame_demand.wake();
+         None
+     }
+ 
+@@ -1356,6 +1360,8 @@
+             if force_render {
+                 self.state.force_render_pending.set(true);
+             }
++            // The deferred frame is still owed: keep frame requests coming.
++            self.state.frame_demand.wake();
+             // Validate the region so a nested message pump doesn't keep
+             // re-dispatching WM_PAINT for the still-invalid region in a busy
+             // loop until the in-progress draw unwinds. The vsync thread
+@@ -1367,9 +1373,11 @@
+         };
+         let mut request_frame = self.state.callbacks.request_frame.take()?;
+ 
++        self.state.frame_demand.begin_frame();
+         self.state.direct_manipulation.update();
+ 
+         let events = self.state.direct_manipulation.drain_events();
++        let gesture_active = !events.is_empty();
+         if !events.is_empty() {
+             if let Some(mut func) = self.state.callbacks.input.take() {
+                 for event in events {
+@@ -1397,6 +1405,11 @@
+         });
+ 
+         self.state.callbacks.request_frame.set(Some(request_frame));
++        // Nothing drawn and no further frame wanted: stop requesting frames
++        // for this window until something changes.
++        self.state
++            .frame_demand
++            .end_frame(force_render || gesture_active || self.state.direct_manipulation.is_active());
+         self.update_ime_enabled(handle);
+         unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+ 
+Only in b/src: frame_demand.rs
+diff -ru --strip-trailing-cr a/src/gpui_windows.rs b/src/gpui_windows.rs
+--- a/src/gpui_windows.rs	2006-07-23 21:21:28.000000000 -0400
++++ b/src/gpui_windows.rs	2026-11-18 22:50:55.902962600 -0500
+@@ -11,6 +11,7 @@
+ mod dispatcher;
+ mod display;
+ mod events;
++mod frame_demand;
+ mod keyboard;
+ mod platform;
+ mod system_notifications;
+diff -ru --strip-trailing-cr a/src/platform.rs b/src/platform.rs
+--- a/src/platform.rs	2006-07-23 21:21:28.000000000 -0400
++++ b/src/platform.rs	2026-11-18 22:50:55.906373200 -0500
+@@ -42,6 +42,8 @@
+ struct TrackedWindow {
+     handle: SafeHwnd,
+     frame_signal: Arc<PlatformFrameSignal>,
++    /// Tailpane patch: set while the window wants no frames (see `frame_demand`).
++    frame_idle: Arc<AtomicBool>,
+ }
+ 
+ impl TrackedWindow {
+@@ -422,6 +424,7 @@
+             // Not joined: the thread can be sending this thread a message. It exits after its
+             // next vsync, and drops its reference to the devices then.
+             stop.store(true, Ordering::Release);
++            crate::frame_demand::wake_vsync_thread();
+         }
+         self.inner.state.directx_devices.borrow_mut().take();
+     }
+@@ -442,8 +445,34 @@
+             .name("VSyncProvider".to_owned())
+             .spawn(move || {
+                 let vsync_provider = VSyncProvider::new();
++                // Tailpane patch (see `frame_demand`): windows that want no
++                // frames are skipped, and while none wants one this thread
++                // sleeps instead of waking at every vsync.
++                crate::frame_demand::register_vsync_thread();
++                let mut last_full_pass = std::time::Instant::now();
+                 loop {
+-                    let signal_source = vsync_provider.wait_for_vsync();
++                    let all_idle = all_windows.upgrade().is_some_and(|windows| {
++                        windows
++                            .read()
++                            .iter()
++                            .all(|hwnd| hwnd.frame_idle.load(Ordering::Acquire))
++                    });
++                    let signal_source = if all_idle {
++                        // Woken as soon as a window wants a frame; that frame
++                        // is requested right away rather than at the next vsync.
++                        std::thread::park_timeout(
++                            crate::frame_demand::IDLE_FRAME_INTERVAL
++                                .saturating_sub(last_full_pass.elapsed()),
++                        );
++                        FrameRequestSource::LocalSchedule
++                    } else {
++                        vsync_provider.wait_for_vsync()
++                    };
++                    let full_pass =
++                        last_full_pass.elapsed() >= crate::frame_demand::IDLE_FRAME_INTERVAL;
++                    if full_pass {
++                        last_full_pass = std::time::Instant::now();
++                    }
+                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
+                     if stop.load(Ordering::Acquire) {
+                         break;
+@@ -464,6 +493,10 @@
+                         break;
+                     };
+                     for hwnd in all_windows.read().iter() {
++                        // Idle windows are only offered a frame now and then.
++                        if !full_pass && hwnd.frame_idle.load(Ordering::Acquire) {
++                            continue;
++                        }
+                         unsafe {
+                             if let Some(signal_at) = signal_at {
+                                 if IsWindowVisible(hwnd.as_raw()).as_bool()
+@@ -752,6 +785,7 @@
+         self.raw_window_handles.write().push(TrackedWindow {
+             handle: handle.into(),
+             frame_signal: window.state.frame_signal.clone(),
++            frame_idle: window.state.frame_demand.idle_flag(),
+         });
+ 
+         Ok(Box::new(window))
+@@ -1455,6 +1489,7 @@
+     fn drop(&mut self) {
+         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
+             stop.store(true, Ordering::Release);
++            crate::frame_demand::wake_vsync_thread();
+         }
+         unsafe {
+             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
+diff -ru --strip-trailing-cr a/src/window.rs b/src/window.rs
+--- a/src/window.rs	2006-07-23 21:21:28.000000000 -0400
++++ b/src/window.rs	2026-11-18 22:50:55.904107000 -0500
+@@ -55,6 +55,8 @@
+ 
+     pub callbacks: Callbacks,
+     pub frame_signal: Arc<PlatformFrameSignal>,
++    /// Tailpane patch: whether this window wants frames (see `frame_demand`).
++    pub(crate) frame_demand: Rc<crate::frame_demand::FrameDemand>,
+     pub input_handler: Cell<Option<PlatformInputHandler>>,
+     pub ime_enabled: Cell<bool>,
+     pub pending_surrogate: Cell<Option<u16>>,
+@@ -171,6 +173,7 @@
+             min_size,
+             callbacks,
+             frame_signal: Arc::new(PlatformFrameSignal::new()),
++            frame_demand: Rc::new(crate::frame_demand::FrameDemand::new()),
+             input_handler: Cell::new(input_handler),
+             ime_enabled: Cell::new(true),
+             pending_surrogate: Cell::new(pending_surrogate),
+@@ -1036,6 +1039,7 @@
+     }
+ 
+     fn draw(&self, scene: &Scene) {
++        self.state.frame_demand.record_draw();
+         self.state
+             .renderer
+             .borrow_mut()
+@@ -1043,6 +1047,21 @@
+             .log_err();
+     }
+ 
++    // Tailpane patch: an idle window gets no frame requests (see
++    // `frame_demand`); these two end the idle state.
++    fn schedule_frame(&self) {
++        self.state.frame_demand.wake();
++    }
++
++    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
++        let demand = Rc::downgrade(&self.state.frame_demand);
++        Some(Rc::new(move || {
++            if let Some(demand) = demand.upgrade() {
++                demand.wake();
++            }
++        }))
++    }
++
+     #[cfg(feature = "test-support")]
+     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
+         self.state

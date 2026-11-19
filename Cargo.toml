@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/tail-core", "crates/tail-app", "crates/tail-bench", "crates/tail-ssh", "crates/tailpane"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.5.1"
@@ -22,3 +23,8 @@ tempfile = "3"
 codegen-units = 4
 strip = true
 panic = "abort"
+
+# GPUI's Windows backend with one change: an idle window stops requesting
+# frames (vendor/gpui-pre-windows/src/frame_demand.rs). See vendor/README.md.
+[patch.crates-io]
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }

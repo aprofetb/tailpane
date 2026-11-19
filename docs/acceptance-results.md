@@ -9,19 +9,25 @@ have measured an empty window). Repeated runs are listed to show the spread.
 | # | Criterion | Target | Measured | Change vs 2026-11-15 | Result |
 |---|---|---|---|---|---|
 | S1 | Start to usable window | < 200 ms | 446–488 ms warm (1,528 ms first run after the restart) | faster (was 664–723) | **Not met** |
-| S2 | Idle CPU, files not changing | 0 % | 1.09, 1.25, 1.41, 1.56, 1.64 % | higher (was 0.8–1.0) | **Not met** |
-| S3 | CPU, 10 files at 1,000 lines/s, 4 visible panes | < 2 % | 1.88, 3.02, 3.33, 3.44 % | wider spread (was 2.0–2.7) | **Not met** |
+| S2 | Idle CPU, files not changing | 0 % | 1.09, 1.25, 1.41, 1.56, 1.64 %; **after the idle fix: 0.10, 0.21, 0.21 %** | higher, then about a tenth (was 0.8–1.0) | **Not met** (close) |
+| S3 | CPU, 10 files at 1,000 lines/s, 4 visible panes | < 2 % | 1.88, 3.02, 3.33, 3.44 %; after the idle fix: 1.98, 1.98, 2.40 % | wider spread (was 2.0–2.7) | **Not met** (borderline) |
 | S4 | Memory, 10 × 100 MB files | < 100 MB private working set | 30.7 MB (31.6 MB while tailing) | +2.7 MB | Met |
 | S5 | 1 GB file: tail visible / indexing | < 100 ms, background | tail preview 2.0–2.2 ms; full index 229–231 ms | same | Met |
 | S7 | Single exe, < 20 MB | < 20 MB | 21.9 MiB (22.9 MB) | +1.9 MiB of features | **Not met** |
 
 S6, S8–S10 were not re-measured.
 
-- **S2:** Tailpane's UI code still does not run while idle: with `TAILPANE_TRACE=1` the render counters
-  stayed at 0 in every 5 s window. GPUI is the same version (gpui-kit 0.9.1) and file polling is
-  unchanged (250 ms), so the rise was not traced to a code change. It is not confirmed whether it is
-  machine noise after the restart or a change in the app. Building the 2026-11-15 commit and measuring
-  both builds back to back would tell.
+- **S2, cause:** measured per thread, the idle cost was GPUI's: its main thread (≈0.7 %) and its vsync
+  thread (≈0.35 %) woke at every screen refresh, 120 times a second on this 120 Hz display, to find
+  nothing to draw. Tailpane's file watcher took ≈0.1 %. An empty window cost the same 0.94 %. Why the
+  2026-11-15 figure was lower was not established (the display's refresh rate then is not known).
+- **S2, fix:** GPUI's Windows backend is patched (`vendor/README.md`) so an idle window stops requesting
+  frames. After: 0.11 % for an empty window, 0.10–0.21 % with 10 files, of which the file watcher
+  (size check 4 times a second, rotation check once a second per file) is about half. Checked in the
+  app with the 250 ms safety tick disabled: a line appended while idle, tooltips, typing, find
+  highlight, wheel scrolling, maximize and live tailing all updated at once.
+- CPU per thread is from cycle counters (`QueryThreadCycleTime`); tick-based CPU time over-bills
+  threads that wake on a timer.
 - **S3:** identical runs ranged from 1.88 % to 3.44 %, so a single run cannot show whether it meets the
   target.
 
