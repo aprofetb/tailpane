@@ -517,6 +517,44 @@ impl LayoutNode {
         LayoutNode::Split { axis, children, sizes: vec![1.0 / n as f32; n] }
     }
 
+    // ------------------------------------------ rearranging existing panes
+
+    /// Every divider back to equal shares; the arrangement stays.
+    pub fn equalize(&mut self) {
+        if let LayoutNode::Split { children, sizes, .. } = self {
+            let n = children.len();
+            *sizes = vec![1.0 / n as f32; n];
+            children.iter_mut().for_each(|c| c.equalize());
+        }
+    }
+
+    /// The existing panes (ids and tabs kept, in reading order) as `rows`.
+    fn own_panes(&self) -> Vec<LayoutNode> {
+        self.panes().into_iter().map(|(id, s)| LayoutNode::pane(id, s.cloned())).collect()
+    }
+
+    /// The existing panes side by side, equal widths.
+    pub fn retile_columns(&mut self) {
+        *self = Self::even(Axis::Row, self.own_panes());
+    }
+
+    /// The existing panes stacked, equal heights.
+    pub fn retile_rows(&mut self) {
+        *self = Self::even(Axis::Column, self.own_panes());
+    }
+
+    /// The existing panes as a near-square grid of equal rows, each row
+    /// divided equally: 4 → 2 × 2, 5 → 3 + 2, 6 → 3 × 2, 7 → 3 + 2 + 2.
+    pub fn retile_even(&mut self) {
+        let mut panes = self.own_panes().into_iter();
+        let n = panes.len();
+        let cols = (1..=n).find(|c| c * c >= n).unwrap_or(1);
+        let rows = n.div_ceil(cols);
+        let (base, extra) = (n / rows, n % rows);
+        let rows = (0..rows).map(|r| Self::even(Axis::Row, panes.by_ref().take(base + usize::from(r < extra)).collect())).collect();
+        *self = Self::even(Axis::Column, rows);
+    }
+
     /// Fills empty panes with `sessions` in order (used after applying a preset).
     pub fn fill_empty(&mut self, sessions: impl IntoIterator<Item = SessionId>) {
         let mut it = sessions.into_iter().filter(|s| self.pane_of(s).is_none()).collect::<Vec<_>>().into_iter();
@@ -556,6 +594,79 @@ mod tests {
 
     fn s(x: &str) -> SessionId {
         x.to_string()
+    }
+
+    /// Panes per row of a layout made by `retile_even` (a single row or pane counts as one row).
+    fn row_lens(l: &LayoutNode) -> Vec<usize> {
+        match l {
+            LayoutNode::Split { axis: Axis::Column, children, .. } => children.iter().map(|c| c.pane_count()).collect(),
+            other => vec![other.pane_count()],
+        }
+    }
+
+    fn uneven(n: usize) -> LayoutNode {
+        // A chain of splits with uneven sizes: 1 | (2 / (3 | (4 / ...))).
+        let mut l = LayoutNode::pane(1, Some(s("t1")));
+        for i in 2..=n as PaneId {
+            l.split_pane(i - 1, if i % 2 == 0 { DropZone::Right } else { DropZone::Bottom }, i, (i % 3 != 0).then(|| format!("t{i}")));
+        }
+        fn skew(l: &mut LayoutNode) {
+            if let LayoutNode::Split { children, sizes, .. } = l {
+                sizes[0] += 0.2;
+                normalize_sizes(sizes);
+                children.iter_mut().for_each(skew);
+            }
+        }
+        skew(&mut l);
+        l
+    }
+
+    fn all_equal(l: &LayoutNode) -> bool {
+        match l {
+            LayoutNode::Pane { .. } => true,
+            LayoutNode::Split { children, sizes, .. } => sizes.len() == children.len() && sizes.iter().all(|x| (x - 1.0 / sizes.len() as f32).abs() < 1e-6) && children.iter().all(all_equal),
+        }
+    }
+
+    #[test]
+    fn retile_keeps_panes_and_tabs_and_makes_equal_cells() {
+        for (n, rows) in [(1, vec![1]), (2, vec![2]), (3, vec![2, 1]), (4, vec![2, 2]), (5, vec![3, 2]), (6, vec![3, 3]), (7, vec![3, 2, 2]), (9, vec![3, 3, 3]), (10, vec![4, 3, 3])] {
+            let before = uneven(n);
+            let owned = |l: &LayoutNode| l.panes().into_iter().map(|(id, s)| (id, s.cloned())).collect::<Vec<_>>();
+
+            let mut l = before.clone();
+            l.retile_even();
+            assert_eq!(row_lens(&l), rows, "{n} panes");
+            assert_eq!(owned(&l), owned(&before), "{n} panes keep ids, tabs and order");
+            assert!(all_equal(&l));
+
+            let mut l = before.clone();
+            l.retile_columns();
+            assert_eq!(owned(&l), owned(&before));
+            assert!(all_equal(&l));
+            assert!(n == 1 || matches!(&l, LayoutNode::Split { axis: Axis::Row, children, .. } if children.len() == n));
+
+            let mut l = before.clone();
+            l.retile_rows();
+            assert_eq!(owned(&l), owned(&before));
+            assert!(n == 1 || matches!(&l, LayoutNode::Split { axis: Axis::Column, children, .. } if children.len() == n));
+        }
+    }
+
+    #[test]
+    fn equalize_resets_dividers_and_keeps_the_arrangement() {
+        let before = uneven(6);
+        assert!(!all_equal(&before));
+        let mut l = before.clone();
+        l.equalize();
+        assert!(all_equal(&l));
+        fn shape(l: &LayoutNode) -> String {
+            match l {
+                LayoutNode::Pane { id, session } => format!("{id}:{session:?}"),
+                LayoutNode::Split { axis, children, .. } => format!("{axis:?}[{}]", children.iter().map(shape).collect::<Vec<_>>().join(",")),
+            }
+        }
+        assert_eq!(shape(&l), shape(&before));
     }
 
     #[test]

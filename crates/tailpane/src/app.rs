@@ -956,6 +956,13 @@ impl TailApp {
         cx.notify();
     }
 
+    /// Rearranges the existing panes (Grid menu); each keeps its tab.
+    fn rearrange(&mut self, f: fn(&mut LayoutNode), cx: &mut Context<Self>) {
+        f(&mut self.ws.layout);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
     fn drop_tab(&mut self, tab: &DraggedTab, hint: DropHint, window: &mut Window, cx: &mut Context<Self>) {
         let new_id = self.next_pane_id();
         match hint.target {
@@ -1628,7 +1635,14 @@ impl TailApp {
     /// Grid arrangements (the tabs stay; only the panes change).
     fn grid_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
+        let single = self.ws.layout.pane_count() < 2;
         Button::new("grid").ghost().small().icon(IconName::LayoutDashboard).tooltip("Grid: arrange the panes").dropdown_menu(move |menu, _, _| {
+            let existing = |label: &'static str, f: fn(&mut LayoutNode)| {
+                let me = me.clone();
+                PopupMenuItem::new(label).disabled(single).on_click(move |_, _, cx| {
+                    let _ = me.update(cx, |this, cx| this.rearrange(f, cx));
+                })
+            };
             let preset = |label: &'static str, mk: fn() -> LayoutNode| {
                 let me = me.clone();
                 PopupMenuItem::new(label).on_click(move |_, _, cx| {
@@ -1643,6 +1657,12 @@ impl TailApp {
                 .item(preset("2 × 2 grid", || LayoutNode::grid(2, 2)))
                 .item(preset("3 × 2 grid", || LayoutNode::grid(2, 3)))
                 .item(preset("1 large + 2 stacked", LayoutNode::one_plus_two))
+                .separator()
+                .label("Rearrange the panes you have")
+                .item(existing("Tile evenly", LayoutNode::retile_even))
+                .item(existing("All in columns", LayoutNode::retile_columns))
+                .item(existing("All in rows", LayoutNode::retile_rows))
+                .item(existing("Equal sizes (keep the arrangement)", LayoutNode::equalize))
                 .separator()
                 .menu("Split focused pane right", Box::new(SplitRight))
                 .menu("Split focused pane down", Box::new(SplitDown))

@@ -21,6 +21,9 @@ New:
   Written in the background as UTF-8 with Windows line ends, so a large log does not freeze the
   window; a notification says how many lines went where. Shortcuts: Ctrl+S (shown lines) and
   Ctrl+Shift+S (selection).
+- Grid menu › Rearrange the panes you have: Tile evenly (a near-square grid of equal cells:
+  4 panes → 2 × 2, 5 → 3 + 2, 7 → 3 + 2 + 2), All in columns, All in rows, and Equal sizes (keeps
+  the arrangement and resets every divider). Each pane keeps its tab.
 - Shift+End scrolls a pane to the end of the longest line on screen (the opposite of Shift+Home);
   also "Scroll to line end" in the log's right-click menu.
 - Edit a tab's source on the spot: Edit… in the session info dialog and in the tab menu opens the

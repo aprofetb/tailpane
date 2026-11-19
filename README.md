@@ -64,7 +64,10 @@ side by side. Settings, SSH hosts, trusted host keys and themes are shared by al
   (it opens where this window is), open one in a new window (an open one comes to the front), new,
   duplicate (tabs, grid, floating copies, PiP windows, colour), rename, colour, manage.
 - A colour tints the title bar of that workspace's window.
-- The Grid menu arranges the panes (2 columns, 2 × 2…); the tabs stay.
+- The Grid menu arranges the panes (2 columns, 2 × 2…); the tabs stay. It can also rearrange the
+  panes you already have, each keeping its tab: Tile evenly (a near-square grid of equal cells:
+  4 panes → 2 × 2, 5 → 3 + 2), All in columns, All in rows, and Equal sizes (the arrangement stays,
+  every divider goes back to equal shares).
 - Starting Tailpane with no window open opens the last used workspace, or the one chosen in
   Settings › Workspaces › Startup workspace.
 - Starting it while a window is open shows a picker: choose a workspace (an open one is brought to the
