@@ -97,7 +97,7 @@ e.g. Ctrl+K then W); keys already used by another action move to the new one.
 | Ctrl+Shift+B | Tabs on top / on the left |
 | Ctrl+, | Settings |
 | Ctrl+F, F3, Shift+F3, Esc | Find, next, previous, close bars / clear selection |
-| Ctrl+Shift+F or Ctrl+L | Open the filter (show / hide lines); Esc closes it |
+| Ctrl+Shift+F or Ctrl+L | Open the filter (show / hide lines); Esc closes it. Reopening brings back the last texts, Aa and regex |
 | End, Home, PgUp/PgDn, Up/Down | Follow end, top, page, line |
 | Ctrl+G | Go to line |
 | Ctrl+I | Session info for the focused pane (also the (i) button in each pane header) |

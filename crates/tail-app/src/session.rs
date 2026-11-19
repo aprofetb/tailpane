@@ -74,6 +74,8 @@ pub struct FilterState {
     pub exclude: String,
     pub case_sensitive: bool,
     pub regex: bool,
+    /// Keep the values available when the eye filter is switched off.
+    pub disabled: bool,
 }
 
 impl FilterState {
@@ -111,7 +113,7 @@ fn filter_compat<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Filter
     }
     Ok(match Option::<Saved>::deserialize(d)? {
         Some(Saved::Text(t)) if !t.trim().is_empty() => Some(FilterState { include: t, ..Default::default() }),
-        Some(Saved::Full(f)) if !f.is_empty() => Some(f),
+        Some(Saved::Full(f)) => Some(f),
         _ => None,
     })
 }
@@ -372,7 +374,7 @@ mod tests {
         let a = w.add(Session::new(SourceSpec::Command { command_line: "a".into() }));
         let b = w.add(Session::new(SourceSpec::Command { command_line: "b".into() }));
         w.floats.push(FloatPane { id: 1, session: a.clone(), rect: Rect { x: 1.0, y: 2.0, w: 300.0, h: 200.0 }, expanded: true, view: ViewPrefs::default() });
-        w.pips.push(PipPane { id: 2, session: a.clone(), rect: None, opacity: 0.8, flash: true, flash_on: FlashOn::Shown, view: ViewPrefs { filter: Some(FilterState { include: "ERROR|WARN".into(), exclude: "health".into(), case_sensitive: true, regex: true }), ..Default::default() } });
+        w.pips.push(PipPane { id: 2, session: a.clone(), rect: None, opacity: 0.8, flash: true, flash_on: FlashOn::Shown, view: ViewPrefs { filter: Some(FilterState { include: "ERROR|WARN".into(), exclude: "health".into(), case_sensitive: true, regex: true, ..Default::default() }), ..Default::default() } });
         w.pips.push(PipPane { id: 3, session: b.clone(), rect: None, opacity: 1.0, flash: false, flash_on: FlashOn::AnyLine, view: ViewPrefs::default() });
         assert_eq!(w.next_extra_id(), 4);
         // Saved and loaded unchanged; older files without these fields load too.
@@ -393,7 +395,7 @@ mod tests {
 
     #[test]
     fn filters_keep_their_options_and_old_files_still_load() {
-        let f = FilterState { include: "err(or)?".into(), exclude: "health".into(), case_sensitive: true, regex: true };
+        let f = FilterState { include: "err(or)?".into(), exclude: "health".into(), case_sensitive: true, regex: true, ..Default::default() };
         let mut s = Session::new(SourceSpec::Command { command_line: "x".into() });
         s.filter = Some(f.clone());
         let back: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
@@ -405,7 +407,23 @@ mod tests {
         assert_eq!(none.filter, None);
         let prefs: ViewPrefs = serde_json::from_str(r#"{"filter":"WARN"}"#).unwrap();
         assert_eq!(prefs.filter.unwrap().include, "WARN");
-        assert_eq!(FilterState { include: "a".into(), exclude: "b".into(), case_sensitive: false, regex: true }.summary(), "\"a\", not \"b\" (regex)");
+        assert_eq!(FilterState { include: "a".into(), exclude: "b".into(), case_sensitive: false, regex: true, ..Default::default() }.summary(), "\"a\", not \"b\" (regex)");
+    }
+
+    #[test]
+    fn disabled_filters_survive_workspace_save_even_with_only_options() {
+        for include in ["", "WARN|ERROR"] {
+            let filter = FilterState {
+                include: include.into(),
+                exclude: if include.is_empty() { String::new() } else { "heartbeat".into() },
+                case_sensitive: true,
+                regex: true,
+                disabled: true,
+            };
+            let prefs = ViewPrefs { filter: Some(filter.clone()), ..Default::default() };
+            let restored: ViewPrefs = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+            assert_eq!(restored.filter, Some(filter));
+        }
     }
 
     #[test]

@@ -357,7 +357,7 @@ impl TailApp {
         let id = s.id.clone();
         let view = cx.new(|cx| LogView::new(id.clone(), source.clone(), follow, s.wrap, s.zoom, cx));
         if let Some(f) = &s.filter {
-            view.update(cx, |v, cx| v.open_filter(Some(f), window, cx));
+            view.update(cx, |v, cx| v.restore_filter(f, window, cx));
         }
         let sid = id.clone();
         let sub = cx.subscribe_in(&view, window, move |this, _, ev: &LogViewEvent, _w, cx| match ev {
@@ -1306,7 +1306,7 @@ impl TailApp {
         let source = l.source.clone();
         let view = cx.new(|cx| LogView::new(fp.session.clone(), source, fp.view.follow, fp.view.wrap, fp.view.zoom, cx));
         if let Some(f) = &fp.view.filter {
-            view.update(cx, |v, cx| v.open_filter(Some(f), window, cx));
+            view.update(cx, |v, cx| v.restore_filter(f, window, cx));
         }
         let fid = fp.id;
         let sid = fp.session.clone();

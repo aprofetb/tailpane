@@ -77,8 +77,8 @@ impl PipView {
         let view = cx.new(|cx| LogView::new(pp.session.clone(), source, pp.view.follow, pp.view.wrap, pp.view.zoom, cx));
         if let Some(f) = &pp.view.filter {
             view.update(cx, |v, cx| {
-                v.open_filter(Some(f), window, cx);
-                v.set_filter_bar_hidden(true, cx);
+                v.restore_filter(f, window, cx);
+                v.set_filter_bar_hidden(!f.disabled, cx);
             });
         }
         let opacity = clamp_opacity(pp.opacity);

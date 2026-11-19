@@ -21,6 +21,10 @@ New:
   Written in the background as UTF-8 with Windows line ends, so a large log does not freeze the
   window; a notification says how many lines went where. Shortcuts: Ctrl+S (shown lines) and
   Ctrl+Shift+S (selection).
+- The filter (eye) of each pane, floating copy and PiP window remembers its last "Show lines
+  containing…" and "Hide lines containing…" texts and the Aa and regex options: closing the filter
+  shows all lines again, reopening it brings them back and applies them. Also after a restart,
+  where a filter that was switched off stays off.
 - Grid menu › Rearrange the panes you have: Tile evenly (a near-square grid of equal cells:
   4 panes → 2 × 2, 5 → 3 + 2, 7 → 3 + 2 + 2), All in columns, All in rows, and Equal sizes (keeps
   the arrangement and resets every divider). Each pane keeps its tab.

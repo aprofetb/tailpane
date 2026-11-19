@@ -61,6 +61,18 @@ struct FilterBar {
     _subs: Vec<Subscription>,
 }
 
+impl FilterBar {
+    fn state(&self, disabled: bool, cx: &App) -> tail_app::FilterState {
+        tail_app::FilterState {
+            include: self.include.read(cx).value().to_string(),
+            exclude: self.exclude.read(cx).value().to_string(),
+            case_sensitive: self.opts.case_sensitive,
+            regex: self.opts.regex,
+            disabled,
+        }
+    }
+}
+
 pub enum LogViewEvent {
     /// The user interacted with the view (focus moves to its pane).
     Activated,
@@ -116,6 +128,9 @@ pub struct LogView {
     filter_bar_hidden: bool,
     find: Option<FindBar>,
     filter: Option<FilterBar>,
+    /// The filter as it was when it was closed (or as saved switched off):
+    /// opening the filter again starts from it.
+    remembered_filter: Option<tail_app::FilterState>,
     /// "Clear" hides lines before this source line.
     clear_from: Option<u64>,
     last_epoch: u64,
@@ -162,6 +177,7 @@ impl LogView {
             filter_bar_hidden: false,
             find: None,
             filter: None,
+            remembered_filter: None,
             clear_from: None,
             last_epoch: snap.reset_epoch,
             last_dropped: snap.dropped_lines,
@@ -339,7 +355,7 @@ impl LogView {
         self.filter_bar_hidden = false;
         match &self.filter {
             Some(f) => f.include.update(cx, |s, cx| s.focus(window, cx)),
-            None => self.open_filter(None, window, cx),
+            None => self.open_filter(window, cx),
         }
     }
 
@@ -352,7 +368,7 @@ impl LogView {
         } else if self.filter.is_some() {
             self.close_filter(window, cx);
         } else {
-            self.open_filter(None, window, cx);
+            self.open_filter(window, cx);
         }
     }
 
@@ -382,12 +398,22 @@ impl LogView {
         self.filter.is_some()
     }
 
-    /// Opens the filter bar, optionally as saved before (texts and options).
-    pub fn open_filter(&mut self, initial: Option<&tail_app::FilterState>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Applies a saved filter: opens it, or only remembers it if it was
+    /// switched off.
+    pub fn restore_filter(&mut self, state: &tail_app::FilterState, window: &mut Window, cx: &mut Context<Self>) {
+        self.remembered_filter = Some(state.clone());
+        if !state.disabled {
+            self.open_filter(window, cx);
+        }
+    }
+
+    /// Opens the filter bar with the remembered texts and options, if any.
+    fn open_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let initial = self.remembered_filter.take();
         let include = cx.new(|cx| InputState::new(window, cx).placeholder("Show lines containing… (| separates alternatives in regex mode)"));
         let exclude = cx.new(|cx| InputState::new(window, cx).placeholder("Hide lines containing…"));
         let mut opts = MatchOptions::default();
-        if let Some(f) = initial {
+        if let Some(f) = &initial {
             include.update(cx, |s, cx| s.set_value(f.include.clone(), window, cx));
             exclude.update(cx, |s, cx| s.set_value(f.exclude.clone(), window, cx));
             opts.case_sensitive = f.case_sensitive;
@@ -413,14 +439,14 @@ impl LogView {
     fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Keep the selected/current line in view when the filter goes away.
         let anchor = self.sel.map(|s| s.line_range().1).or_else(|| self.lines_for_rows(self.top, 1).first().copied());
-        self.filter = None;
+        self.remembered_filter = self.filter.take().map(|fb| fb.state(true, cx));
         self.filter_bar_hidden = false;
         if let Some(l) = anchor
             && !self.follow
         {
             self.reveal_line(l, cx);
         }
-        cx.emit(LogViewEvent::FilterChanged(None));
+        cx.emit(LogViewEvent::FilterChanged(self.remembered_filter.clone()));
         // The filter input had the focus and is gone: give it back to the view.
         self.focus.focus(window, cx);
         cx.notify();
@@ -436,8 +462,7 @@ impl LogView {
 
     fn apply_filter(&mut self, cx: &mut Context<Self>) {
         let Some(fb) = &mut self.filter else { return };
-        let inc = fb.include.read(cx).value().to_string();
-        let exc = fb.exclude.read(cx).value().to_string();
+        let state = fb.state(false, cx);
         let mut spec = FilterSpec::default();
         fb.error = None;
         let add = |text: &str, out: &mut Vec<Matcher>, err: &mut Option<SharedString>| {
@@ -449,12 +474,14 @@ impl LogView {
                 Err(e) => *err = Some(short_regex_error(&e.to_string()).into()),
             }
         };
-        add(&inc, &mut spec.include, &mut fb.error);
-        add(&exc, &mut spec.exclude, &mut fb.error);
+        add(&state.include, &mut spec.include, &mut fb.error);
+        add(&state.exclude, &mut spec.exclude, &mut fb.error);
         fb.filter = if spec.is_empty() || fb.error.is_some() { None } else { Some(LineFilter::start(self.source.clone(), spec)) };
         self.top = 0;
-        let state = tail_app::FilterState { include: inc, exclude: exc, case_sensitive: fb.opts.case_sensitive, regex: fb.opts.regex };
-        cx.emit(LogViewEvent::FilterChanged((!state.is_empty()).then_some(state)));
+        // A bar with no text filters nothing: saved as switched off (keeping
+        // Aa and regex), so it does not reopen empty at the next start.
+        let saved = tail_app::FilterState { disabled: state.is_empty(), ..state };
+        cx.emit(LogViewEvent::FilterChanged((saved != tail_app::FilterState { disabled: true, ..Default::default() }).then_some(saved)));
         cx.notify();
     }
 
