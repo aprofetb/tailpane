@@ -101,6 +101,7 @@ e.g. Ctrl+K then W); keys already used by another action move to the new one.
 | Ctrl+Shift+N / Ctrl+Shift+P | Floating copy / picture in picture of the focused pane's tab |
 | Ctrl+Shift+A | Keep the window on top of other apps (title bar pin) |
 | Ctrl+C, Ctrl+A | Copy selection, select all |
+| Ctrl+S / Ctrl+Shift+S | Save shown lines / the selection to a file |
 | Alt+Z | Wrap long lines in this pane |
 | Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+wheel | Zoom this pane in / out / reset |
 | Shift+Home / Shift+End | Scroll back to the first column / to the end of the longest line on screen |
@@ -112,14 +113,14 @@ copy the displayed text (tabs as spaces); whole-line selections copy the origina
 panes selection is by whole lines. Right-click for a menu. Middle-click a tab
 to close it, right-click a tab for edit, rename, encoding, reconnect, copy path, reveal in Explorer, etc.
 Right-click a pane header for the same tab actions plus pane ones (open here, split, close pane).
+The + menu also has Restart tabs on screen and Restart all tabs (files reopen, commands run again,
+SSH logs reconnect); give them keys in Settings › Keyboard shortcuts if you use them often.
+Scrolling up pauses following; scrolling back to the end resumes it.
 
 Save lines to a file: right-click the log › Save selection to file… or Save shown lines to file….
 "Shown lines" are all lines of the pane, not just the ones on screen: only the matches while a filter
 is on, and only the lines after a Clear view. The selection is saved as Copy would copy it. The file
-is UTF-8 with Windows line ends. Both commands can get a shortcut in Settings › Keyboard shortcuts.
-The + menu also has Restart tabs on screen and Restart all tabs (files reopen, commands run again,
-SSH logs reconnect); give them keys in Settings › Keyboard shortcuts if you use them often.
-Scrolling up pauses following; scrolling back to the end resumes it.
+is UTF-8 with Windows line ends. Shortcuts: Ctrl+S (shown lines), Ctrl+Shift+S (selection).
 
 ## Floating copies and picture in picture
 
