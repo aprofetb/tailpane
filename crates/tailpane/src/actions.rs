@@ -51,6 +51,9 @@ gpui_kit::actions!(
         ZoomOut,
         ZoomReset,
         ScrollLineStart,
+        ScrollLineEnd,
+        SaveSelection,
+        SaveShownLines,
         OpenWorkspace,
         SessionInfo,
         ToggleAlwaysOnTop,
@@ -127,6 +130,9 @@ pub const COMMANDS: &[Command] = &[
     cmd!(ZoomOut, "Zoom out", "Log view", Some(LOG_CTX), ["ctrl--"]),
     cmd!(ZoomReset, "Reset zoom", "Log view", Some(LOG_CTX), ["ctrl-0"]),
     cmd!(ScrollLineStart, "Scroll to line start", "Log view", Some(LOG_CTX), ["shift-home"]),
+    cmd!(ScrollLineEnd, "Scroll to line end", "Log view", Some(LOG_CTX), ["shift-end"]),
+    cmd!(SaveSelection, "Save selection to file", "Log view", Some(LOG_CTX), []),
+    cmd!(SaveShownLines, "Save shown lines to file", "Log view", Some(LOG_CTX), []),
 ];
 
 pub fn command(id: &str) -> Option<&'static Command> {

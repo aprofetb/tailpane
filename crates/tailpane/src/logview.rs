@@ -10,6 +10,8 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -19,6 +21,7 @@ use tail_core::{FilterSpec, LineFilter, LogSource, MatchOptions, Matcher, Snapsh
 use crate::actions::*;
 use crate::highlight::{self, SegStyle};
 use crate::live::UiConfig;
+use crate::save_lines::{self, Rows, SaveJob};
 use crate::selection::{Pos, Selection, copy_text, word_at};
 use crate::theme::slot_color;
 
@@ -504,6 +507,63 @@ impl LogView {
             }
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    /// The lines "Save selection to file…" (`selection`) or "Save shown lines
+    /// to file…" would write now. `None` without a selection.
+    fn save_job(&self, selection: bool, cx: &App) -> Option<SaveJob> {
+        let snap = self.source.snapshot();
+        let filter = self.filter.as_ref().and_then(|f| f.filter.as_ref());
+        let (rows, cut) = if selection {
+            let sel = self.sel.filter(|s| !s.is_empty())?;
+            let (lo, hi) = sel.line_range();
+            let rows = match filter {
+                Some(f) => {
+                    let (a, b) = (f.row_for_line(lo), f.row_for_line(hi + 1));
+                    Rows::List(f.rows(a, b.saturating_sub(a)))
+                }
+                None => Rows::Range(lo, (hi + 1).min(snap.line_count)),
+            };
+            let cut = matches!(sel, Selection::Text { .. }).then(|| (sel, cx.global::<UiConfig>().settings.tab_width as usize));
+            (rows, cut)
+        } else {
+            let rows = match filter {
+                Some(f) => Rows::List(f.rows(0, f.len())),
+                None => Rows::Range(self.clear_from.unwrap_or(0), snap.line_count),
+            };
+            (rows, None)
+        };
+        Some(SaveJob { source: self.source.clone(), rows, epoch: snap.reset_epoch, dropped: snap.dropped_lines, cut })
+    }
+
+    /// Asks for a file and writes the selection or all shown lines to it.
+    fn save_lines(&mut self, selection: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(job) = self.save_job(selection, cx).filter(|j| !j.is_empty()) else {
+            window.push_notification(Notification::info(if selection { "Nothing is selected" } else { "There are no lines to save" }), cx);
+            return;
+        };
+        let suggested = save_lines::suggested_name(&self.source.display_name());
+        let rx = cx.prompt_for_new_path(&save_lines::start_dir(), Some(&suggested));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut path))) = rx.await else { return };
+            if path.extension().is_none() {
+                path.set_extension("log");
+            }
+            save_lines::remember_dir(&path);
+            let res = cx.background_executor().spawn({
+                let path = path.clone();
+                async move { job.write(&path) }
+            });
+            let res = res.await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                let note = match res {
+                    Ok(n) => Notification::success(format!("Saved {n} {} to {}", if n == 1 { "line" } else { "lines" }, path.display())),
+                    Err(e) => Notification::error(format!("Cannot save to {}: {e}", path.display())),
+                };
+                window.push_notification(note, cx);
+            });
+        })
+        .detach();
     }
 
     fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -1149,16 +1209,25 @@ impl Render for LogView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
             .context_menu({
                 let focus = self.focus.clone();
-                move |menu, _, _| {
+                let me = cx.entity().downgrade();
+                move |menu, _, cx| {
+                    // (has a selection, shows any line), as the menu opens.
+                    let (has_sel, has_rows) = me
+                        .read_with(cx, |v, _| (v.sel.is_some_and(|s| !s.is_empty()), v.row_count(&v.source.snapshot()) > 0))
+                        .unwrap_or((false, false));
                     menu.action_context(focus.clone())
                         .menu("Copy", Box::new(CopySelection))
                         .menu("Select all", Box::new(SelectAll))
+                        .separator()
+                        .menu_with_disabled("Save selection to file…", Box::new(SaveSelection), !has_sel)
+                        .menu_with_disabled("Save shown lines to file…", Box::new(SaveShownLines), !has_rows)
                         .separator()
                         .menu("Wrap long lines (this pane)", Box::new(ToggleWrap))
                         .menu("Zoom in", Box::new(ZoomIn))
                         .menu("Zoom out", Box::new(ZoomOut))
                         .menu("Reset zoom", Box::new(ZoomReset))
                         .menu("Scroll to line start", Box::new(ScrollLineStart))
+                        .menu("Scroll to line end", Box::new(ScrollLineEnd))
                         .separator()
                         .menu("Find…", Box::new(Find))
                         .menu("Filter…", Box::new(ToggleFilter))
@@ -1202,6 +1271,13 @@ impl Render for LogView {
                 this.scroll_x = 0.0;
                 cx.notify();
             }))
+            // The next frame clamps this to the end of the longest line on screen.
+            .on_action(cx.listener(|this, _: &ScrollLineEnd, _, cx| {
+                this.scroll_x = f32::MAX;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SaveSelection, w, cx| this.save_lines(true, w, cx)))
+            .on_action(cx.listener(|this, _: &SaveShownLines, w, cx| this.save_lines(false, w, cx)))
             .when_some(indexing_banner, |d, t| d.child(div().px_2().py_0p5().text_xs().text_color(muted).bg(theme.muted).child(t)))
             .when_some(self.find.as_ref(), |d, f| d.child(self.render_find_bar(f, cx)))
             .when_some(self.filter.as_ref().filter(|_| !self.filter_bar_hidden), |d, f| d.child(self.render_filter_bar(f, &snap, cx)))

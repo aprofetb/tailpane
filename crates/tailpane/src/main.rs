@@ -18,6 +18,7 @@ mod shortcuts_view;
 mod theme;
 mod theme_editor;
 mod pip;
+mod save_lines;
 mod winutil;
 
 use std::path::PathBuf;

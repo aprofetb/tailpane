@@ -103,7 +103,7 @@ e.g. Ctrl+K then W); keys already used by another action move to the new one.
 | Ctrl+C, Ctrl+A | Copy selection, select all |
 | Alt+Z | Wrap long lines in this pane |
 | Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+wheel | Zoom this pane in / out / reset |
-| Shift+Home | Scroll back to the first column |
+| Shift+Home / Shift+End | Scroll back to the first column / to the end of the longest line on screen |
 | Ctrl+K Ctrl+K | Clear view (show only lines that arrive from now on) |
 
 Mouse: drag to select text (Alt+drag for a rectangle), click or drag on the line numbers to select
@@ -112,6 +112,11 @@ copy the displayed text (tabs as spaces); whole-line selections copy the origina
 panes selection is by whole lines. Right-click for a menu. Middle-click a tab
 to close it, right-click a tab for edit, rename, encoding, reconnect, copy path, reveal in Explorer, etc.
 Right-click a pane header for the same tab actions plus pane ones (open here, split, close pane).
+
+Save lines to a file: right-click the log › Save selection to file… or Save shown lines to file….
+"Shown lines" are all lines of the pane, not just the ones on screen: only the matches while a filter
+is on, and only the lines after a Clear view. The selection is saved as Copy would copy it. The file
+is UTF-8 with Windows line ends. Both commands can get a shortcut in Settings › Keyboard shortcuts.
 The + menu also has Restart tabs on screen and Restart all tabs (files reopen, commands run again,
 SSH logs reconnect); give them keys in Settings › Keyboard shortcuts if you use them often.
 Scrolling up pauses following; scrolling back to the end resumes it.

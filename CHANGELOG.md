@@ -16,6 +16,13 @@ Performance:
 
 New:
 
+- Save lines to a file: right-click the log › Save selection to file… or Save shown lines to file…
+  (all lines of the pane; with a filter on, only the matches; after Clear view, only the lines since).
+  Written in the background as UTF-8 with Windows line ends, so a large log does not freeze the
+  window; a notification says how many lines went where. No default shortcut; both can get one in
+  Settings › Keyboard shortcuts.
+- Shift+End scrolls a pane to the end of the longest line on screen (the opposite of Shift+Home);
+  also "Scroll to line end" in the log's right-click menu.
 - Edit a tab's source on the spot: Edit… in the session info dialog and in the tab menu opens the
   form used to open that kind of tab, pre-filled. SSH logs: host, snippet, parameters and title;
   commands: the command line; files: pick another file. Saving keeps the tab in its place with its
