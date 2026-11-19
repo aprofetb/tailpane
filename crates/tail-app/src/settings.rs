@@ -89,6 +89,9 @@ pub struct Settings {
     pub confirm_close_remote: bool,
     /// Keep the main window above other apps (title bar pin).
     pub always_on_top: bool,
+    /// Run in Windows' Efficiency mode while the main window is minimized
+    /// (and no picture-in-picture window is open).
+    pub efficiency_when_minimized: bool,
     /// Defaults for new picture-in-picture windows.
     pub pip_opacity: f32,
     pub pip_flash: bool,
@@ -127,6 +130,7 @@ impl Default for Settings {
             follow_on_open: true,
             confirm_close_remote: true,
             always_on_top: false,
+            efficiency_when_minimized: true,
             pip_opacity: 1.0,
             pip_flash: true,
             pip_flash_on: crate::session::FlashOn::Shown,

@@ -226,7 +226,7 @@ Appearance: theme, tab position, log font, size, line height, line numbers, wrap
 width, status bar. Reading: file check interval, background-tab check interval, screen update interval,
 busy-log threshold, default encoding (per tab: right-click › Encoding), whole file or last N MB,
 longest line shown, strip ANSI colour codes, stream buffer size. Behaviour: follow on open, keep the
-window on top, picture-in-picture defaults, recent files. Workspaces: see above. Highlighting: rules (text or regex, case, colour or `#rrggbb`,
+window on top, Efficiency mode while minimized (Windows' low-priority, power-saving mode, used while the main window is minimized and no picture-in-picture window is open; on by default), picture-in-picture defaults, recent files. Workspaces: see above. Highlighting: rules (text or regex, case, colour or `#rrggbb`,
 whole line). Remote: hosts and snippets.
 
 ## Files

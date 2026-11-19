@@ -172,6 +172,10 @@ pub struct TailApp {
     main_window: AnyWindowHandle,
     /// Always-on-top state last applied to the main window.
     applied_on_top: bool,
+    /// The main window is minimized (or hidden).
+    main_hidden: bool,
+    /// Efficiency mode as last applied to the process.
+    applied_efficiency: bool,
     /// Keyboard shortcut changes last applied to the keymap.
     applied_keys: std::collections::BTreeMap<String, Vec<String>>,
     /// This workspace's accent colour (title bar tint and name).
@@ -260,6 +264,11 @@ impl TailApp {
                 }
             }),
             cx.observe_global_in::<UiConfig>(window, |this, window, cx| this.on_settings_changed(window, cx)),
+            // On Windows "hidden" means minimized (a covered window stays visible).
+            cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                this.main_hidden = !visibility.is_visible();
+                this.apply_efficiency(cx);
+            }),
         ];
 
         let mut app = TailApp {
@@ -280,6 +289,8 @@ impl TailApp {
             pips: Vec::new(),
             main_window: window.window_handle(),
             applied_on_top: false,
+            main_hidden: false,
+            applied_efficiency: false,
             applied_keys: cx.global::<UiConfig>().settings.keybindings.clone(),
             accent: workspaces::accent(&tail_app::paths::workspace()).as_deref().and_then(parse_hex),
             leaving: false,
@@ -633,6 +644,7 @@ impl TailApp {
             p.view.update(cx, |_, cx| cx.notify());
         }
         self.apply_on_top(window, cx);
+        self.apply_efficiency(cx);
         // Shortcuts changed outside Settings › Keyboard shortcuts (e.g. import).
         if s.keybindings != self.applied_keys {
             self.applied_keys = s.keybindings.clone();
@@ -641,6 +653,16 @@ impl TailApp {
         self.engine.kick();
         let _ = s.save();
         cx.notify();
+    }
+
+    /// Efficiency mode while nothing of Tailpane is on screen: the main window
+    /// minimized and no picture-in-picture window open (if the setting is on).
+    fn apply_efficiency(&mut self, cx: &mut Context<Self>) {
+        let on = self.main_hidden && self.pips.is_empty() && self.settings(cx).efficiency_when_minimized;
+        if on != self.applied_efficiency {
+            self.applied_efficiency = on;
+            crate::winutil::set_efficiency_mode(on);
+        }
     }
 
     /// Pins the main window on top (or not), as the setting says.
@@ -1230,6 +1252,7 @@ impl TailApp {
         for p in gone {
             let _ = p.window.update(cx, |_, window, _| window.remove_window());
         }
+        self.apply_efficiency(cx);
     }
 
     /// Closes floating views and PiP windows of matching tabs for good.
@@ -1371,6 +1394,7 @@ impl TailApp {
                 let view = pip.read(cx).view.clone();
                 self.pips.push(PipLive { id: pp.id, session: pp.session.clone(), window, pip, view });
                 self.engine.kick();
+                self.apply_efficiency(cx);
             }
             Err(e) => eprintln!("cannot open PiP window: {e}"),
         }
@@ -1393,6 +1417,7 @@ impl TailApp {
     pub fn forget_pip(&mut self, pid: u64, cx: &mut Context<Self>) {
         self.pips.retain(|p| p.id != pid);
         self.ws.pips.retain(|p| p.id != pid);
+        self.apply_efficiency(cx);
         self.schedule_save(cx);
         cx.notify();
     }

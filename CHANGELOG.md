@@ -9,6 +9,10 @@ Performance:
   1.1-1.6 % of a core before, 0.1-0.2 % after. The window still updates at once when a log grows or
   you move the mouse or type. This is a change to GPUI's Windows backend, kept in `vendor/`
   (see `vendor/README.md`).
+- Efficiency mode while minimized: with the main window minimized and no picture-in-picture window
+  open, Tailpane switches itself to Windows' Efficiency mode (low priority, power saving; the leaf in
+  Task Manager) and back when the window is restored. Logs are still followed. On by default;
+  Settings › Behaviour › Efficiency mode while minimized turns it off.
 
 New:
 

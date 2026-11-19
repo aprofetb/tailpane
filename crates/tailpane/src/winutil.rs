@@ -9,6 +9,37 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
 };
 
+/// Puts this process in Windows' Efficiency mode (EcoQoS plus low priority,
+/// the leaf icon in Task Manager), or back to how it was started.
+pub fn set_efficiency_mode(on: bool) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
+    };
+    /// The priority the process had before Efficiency mode (0 = not saved).
+    static PRIORITY_BEFORE: AtomicU32 = AtomicU32::new(0);
+    unsafe {
+        let me = GetCurrentProcess();
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+        };
+        SetProcessInformation(me, ProcessPowerThrottling, &state as *const _ as *const core::ffi::c_void, size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32);
+        if on {
+            let before = GetPriorityClass(me);
+            if before != 0 && before != IDLE_PRIORITY_CLASS {
+                PRIORITY_BEFORE.store(before, Ordering::Relaxed);
+            }
+            SetPriorityClass(me, IDLE_PRIORITY_CLASS);
+        } else {
+            let before = PRIORITY_BEFORE.load(Ordering::Relaxed);
+            SetPriorityClass(me, if before != 0 { before } else { NORMAL_PRIORITY_CLASS });
+        }
+    }
+}
+
 fn hwnd(window: &Window) -> Option<HWND> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get() as HWND),

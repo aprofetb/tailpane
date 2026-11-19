@@ -349,6 +349,12 @@ impl Render for SettingsView {
                     .child(row("Recent files kept", None, div().w(px(90.)).child(Input::new(&self.recent_limit).small()), cx))
                     .child(row("Clear recent files", None, Button::new("clear-recent").small().outline().label("Clear").on_click(|_, _, cx| update_settings(cx, |s| s.recent_files.clear())), cx))
                     .child(row("Keep window on top", Some("Stay above other apps (title bar pin, Ctrl+Shift+A)."), check("ontop", s.always_on_top, |s, v| s.always_on_top = v), cx))
+                    .child(row(
+                        "Efficiency mode while minimized",
+                        Some("Windows runs Tailpane at low priority and saves power while its window is minimized and no picture-in-picture window is open. Logs are still followed."),
+                        check("eco", s.efficiency_when_minimized, |s, v| s.efficiency_when_minimized = v),
+                        cx,
+                    ))
                     .child(div().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).child("PICTURE IN PICTURE (defaults for new PiP windows; each window has its own in its ⚙ options)"))
                     .child(row(
                         "Opacity",
