@@ -20,13 +20,14 @@ function Cpu-Pct($p, $secs) {
     [math]::Round(100.0 * ($b - $a).TotalMilliseconds / ($secs * 1000.0), 2)
 }
 function Write-Workspace($cfgdir, $paths) {
-    New-Item -ItemType Directory -Force $cfgdir | Out-Null
+    $wsdir = "$cfgdir\workspaces\Default"
+    New-Item -ItemType Directory -Force $wsdir | Out-Null
     $sessions = @(); $i = 0
     foreach ($p in $paths) { $sessions += @{ id = "s$i"; spec = @{ kind = "file"; path = $p }; follow = $true }; $i++ }
     $layout = @{ type = "split"; axis = "column"; sizes = @(0.5, 0.5); children = @(
         @{ type = "split"; axis = "row"; sizes = @(0.5, 0.5); children = @(@{ type = "pane"; id = 1; session = "s0" }, @{ type = "pane"; id = 2; session = "s1" }) },
         @{ type = "split"; axis = "row"; sizes = @(0.5, 0.5); children = @(@{ type = "pane"; id = 3; session = "s2" }, @{ type = "pane"; id = 4; session = "s3" }) }) }
-    @{ sessions = $sessions; layout = $layout; active = "s0" } | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 "$cfgdir\workspace.json"
+    @{ sessions = $sessions; layout = $layout; active = "s0" } | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 "$wsdir\workspace.json"
 }
 function Start-App($cfgdir) {
     $env:TAILPANE_HOME = $cfgdir

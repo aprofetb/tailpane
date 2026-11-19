@@ -1,11 +1,38 @@
-# Acceptance results (2026-11-15, release build)
+# Acceptance results
+
+## Re-run (2026-11-18, release build 0.5.1, right after a PC restart)
+
+Same machine and method as below. `scripts/acceptance.ps1` now writes its test workspaces to
+`workspaces\Default\workspace.json` (since 0.5.0 the old location was ignored, so the script would
+have measured an empty window). Repeated runs are listed to show the spread.
+
+| # | Criterion | Target | Measured | Change vs 2026-11-15 | Result |
+|---|---|---|---|---|---|
+| S1 | Start to usable window | < 200 ms | 446–488 ms warm (1,528 ms first run after the restart) | faster (was 664–723) | **Not met** |
+| S2 | Idle CPU, files not changing | 0 % | 1.09, 1.25, 1.41, 1.56, 1.64 % | higher (was 0.8–1.0) | **Not met** |
+| S3 | CPU, 10 files at 1,000 lines/s, 4 visible panes | < 2 % | 1.88, 3.02, 3.33, 3.44 % | wider spread (was 2.0–2.7) | **Not met** |
+| S4 | Memory, 10 × 100 MB files | < 100 MB private working set | 30.7 MB (31.6 MB while tailing) | +2.7 MB | Met |
+| S5 | 1 GB file: tail visible / indexing | < 100 ms, background | tail preview 2.0–2.2 ms; full index 229–231 ms | same | Met |
+| S7 | Single exe, < 20 MB | < 20 MB | 21.9 MiB (22.9 MB) | +1.9 MiB of features | **Not met** |
+
+S6, S8–S10 were not re-measured.
+
+- **S2:** Tailpane's UI code still does not run while idle: with `TAILPANE_TRACE=1` the render counters
+  stayed at 0 in every 5 s window. GPUI is the same version (gpui-kit 0.9.1) and file polling is
+  unchanged (250 ms), so the rise was not traced to a code change. It is not confirmed whether it is
+  machine noise after the restart or a change in the app. Building the 2026-11-15 commit and measuring
+  both builds back to back would tell.
+- **S3:** identical runs ranged from 1.88 % to 3.44 %, so a single run cannot show whether it meets the
+  target.
+
+## First run (2026-11-15, release build)
 
 Machine: Windows 11 Pro 10.0.26300, 16 logical CPUs, 64 GB RAM, NVIDIA RTX 2070 SUPER.
 CPU % is percent of one core, from process CPU time (15.6 ms resolution, so windows of 15–30 s).
 The window is kept visible (topmost, not focused) during CPU measurements: an occluded window does not
 render, which would hide UI cost. Scripts: `scripts/acceptance.ps1`, `scripts/tail-cpu.ps1`.
 
-## Performance criteria
+### Performance criteria
 
 | # | Criterion | Target | Measured | Result |
 |---|---|---|---|---|
@@ -20,7 +47,7 @@ render, which would hide UI cost. Scripts: `scripts/acceptance.ps1`, `scripts/ta
 | S9 | MVP features work | — | see below | Met, except where noted |
 | S10 | Bitvise snippet streams, shows state, reconnects | — | verified against a local russh test server, not against Bitvise | **Partly verified** |
 
-### Where the time goes
+#### Where the time goes
 
 - **S1:** Tailpane's own startup (settings, themes, fonts, engine, first render) takes about 10 ms. The
   rest is GPUI's Windows platform setup (≈340 ms before the app callback, ≈230 ms more before the
@@ -34,7 +61,7 @@ render, which would hide UI cost. Scripts: `scripts/acceptance.ps1`, `scripts/ta
   threshold (Settings › Reading). With all logs hidden the same workload costs ≈0.4 %. Lowering the
   threshold to 80 lines/s or the update rate to 1 s brings it under 2 % (measured 1.88 % at 1 s).
 
-## Functional checks performed
+### Functional checks performed
 
 Automated (48 tests): engine (appends while the writer holds the file open, rotation by rename,
 truncation, delete and recreate, file appearing later, UTF-16, initial tail limit, long-line cut,
