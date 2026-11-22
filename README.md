@@ -34,6 +34,8 @@ A fast log tail viewer for Windows 11.
 - Theme editor (Settings › Themes): start from any theme, change colours with a live preview, save.
 - Interface scale (Settings › Appearance, 80 % to 200 %): makes everything in Tailpane larger or
   smaller, buttons, tabs, menus and log text alike, on top of Windows' display scaling. Applies at once.
+  Also in the title bar's theme menu › Interface scale, and as "Larger interface" / "Smaller
+  interface" (one step; no keys by default, assign them in Settings › Keyboard shortcuts).
 - Import/Export (Settings › Import / Export): one `.tailpane` file with settings, hosts, workspaces,
   host keys and themes; SSH passwords optionally included, encrypted with an export password.
 - Find, include/exclude filter, highlight rules, go to line, clear view.

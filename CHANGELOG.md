@@ -8,7 +8,9 @@ New:
   larger or smaller (buttons, tabs, menus, dialogs, PiP windows and log text alike) on top of Windows'
   display scaling, for Tailpane only. It applies at once to every open window; Font size and per-pane
   zoom stay relative to it. A change to GPUI's Windows backend, kept in `vendor/` (see
-  `vendor/README.md`).
+  `vendor/README.md`). Also in the title bar's theme menu › Interface scale, which also has "Larger
+  interface" and "Smaller interface" (one step up or down; no keys by default, assign them in
+  Settings › Keyboard shortcuts).
 
 Fixes:
 

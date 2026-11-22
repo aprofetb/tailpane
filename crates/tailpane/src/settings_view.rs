@@ -315,7 +315,7 @@ impl Render for SettingsView {
                     .child(row(
                         "Interface scale",
                         Some("Size of everything in Tailpane, log text included, on top of Windows' display scaling."),
-                        chips("uiscale", [80u16, 90, 100, 110, 125, 150, 175, 200].into_iter().map(|p| (p, format!("{p} %").into())).collect(), &s.ui_scale_percent, |s, v| s.ui_scale_percent = v),
+                        chips("uiscale", tail_app::UI_SCALE_STEPS.into_iter().map(|p| (p, format!("{p} %").into())).collect(), &s.ui_scale_percent, |s, v| s.ui_scale_percent = v),
                         cx,
                     ))
                     .child(row("Tab position", Some("Top tab strip, or a vertical list on the left (Ctrl+Shift+B)."), chips("tabpos", vec![(TabPosition::Top, "Top".into()), (TabPosition::Left, "Left (vertical)".into())], &s.tab_position, |s, v| s.tab_position = v), cx))

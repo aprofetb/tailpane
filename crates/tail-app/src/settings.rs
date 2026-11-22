@@ -107,6 +107,17 @@ pub struct Settings {
     pub keybindings: std::collections::BTreeMap<String, Vec<String>>,
 }
 
+/// The interface scales offered in Settings and the Theme menu, in percent.
+pub const UI_SCALE_STEPS: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+
+/// The next step of `UI_SCALE_STEPS` above (`up`) or below `current`, or
+/// `current` at either end. A value between steps goes to the nearest one in
+/// that direction.
+pub fn ui_scale_step(current: u16, up: bool) -> u16 {
+    let next = if up { UI_SCALE_STEPS.iter().find(|&&s| s > current) } else { UI_SCALE_STEPS.iter().rev().find(|&&s| s < current) };
+    next.copied().unwrap_or(current)
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -242,6 +253,19 @@ mod tests {
         let mut s: Settings = serde_json::from_str(r#"{"ui_scale_percent": 1000}"#).unwrap();
         s.sanitize();
         assert_eq!(s.ui_scale_percent, 300);
+    }
+
+    #[test]
+    fn ui_scale_steps_up_and_down_and_stop_at_the_ends() {
+        assert_eq!(ui_scale_step(100, true), 110);
+        assert_eq!(ui_scale_step(100, false), 90);
+        assert_eq!(ui_scale_step(200, true), 200);
+        assert_eq!(ui_scale_step(80, false), 80);
+        // Hand-edited values between steps, or outside them.
+        assert_eq!(ui_scale_step(130, true), 150);
+        assert_eq!(ui_scale_step(130, false), 125);
+        assert_eq!(ui_scale_step(300, false), 200);
+        assert_eq!(ui_scale_step(50, true), 80);
     }
 
     #[test]

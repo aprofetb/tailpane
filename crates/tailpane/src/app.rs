@@ -1847,10 +1847,12 @@ impl TailApp {
                             })
                             .child(Button::new("tabpos").ghost().small().icon(if top_tabs { Icon::new(IconName::PanelLeft) } else { Icon::empty().path("icons/panel-top.svg") }).tooltip(if top_tabs { crate::actions::tip("Show tabs on the left", "ToggleTabPosition", cx) } else { crate::actions::tip("Show tabs on top", "ToggleTabPosition", cx) }).on_click(cx.listener(|_, _, _, cx| toggle_tab_position(cx))))
                             .child({
-                                // A dropdown like the Grid menu: every installed theme.
+                                // A dropdown like the Grid menu: every installed theme,
+                                // and the interface scale.
                                 let me = cx.entity().downgrade();
-                                Button::new("theme").ghost().small().icon(if dark { IconName::Sun } else { IconName::Moon }).tooltip("Theme").dropdown_menu(move |menu, _, cx| {
+                                Button::new("theme").ghost().small().icon(if dark { IconName::Sun } else { IconName::Moon }).tooltip("Theme and interface scale").dropdown_menu(move |menu, window, cx| {
                                     let current = cx.global::<UiConfig>().settings.theme.clone();
+                                    let scale = cx.global::<UiConfig>().settings.ui_scale_percent;
                                     let mut m = menu.label("Theme");
                                     for (key, label) in crate::theme::choices(cx) {
                                         let k = key.to_string();
@@ -1860,7 +1862,18 @@ impl TailApp {
                                         }));
                                     }
                                     let me = me.clone();
-                                    m.separator().item(PopupMenuItem::new("Theme editor…").on_click(move |_, window, cx| {
+                                    m.separator()
+                                        .submenu("Interface scale", window, cx, move |sub, _, _| {
+                                            let mut sub = sub;
+                                            for p in tail_app::UI_SCALE_STEPS {
+                                                sub = sub.item(PopupMenuItem::new(format!("{p} %")).checked(scale == p).on_click(move |_, _, cx| {
+                                                    cx.update_global::<UiConfig, _>(|c, _| c.settings.ui_scale_percent = p);
+                                                }));
+                                            }
+                                            sub.separator().menu("Larger interface", Box::new(LargerInterface)).menu("Smaller interface", Box::new(SmallerInterface))
+                                        })
+                                        .separator()
+                                        .item(PopupMenuItem::new("Theme editor…").on_click(move |_, window, cx| {
                                         let _ = me.update(cx, |this, cx| this.open_settings_section("Themes", window, cx));
                                     }))
                                 })
@@ -2411,6 +2424,11 @@ fn toggle_theme(cx: &mut App) {
     cx.update_global::<UiConfig, _>(|c, _| c.settings.theme = if dark { "light".into() } else { "dark".into() });
 }
 
+/// Interface scale one step up or down (Theme menu, keyboard shortcuts).
+fn step_ui_scale(up: bool, cx: &mut App) {
+    cx.update_global::<UiConfig, _>(|c, _| c.settings.ui_scale_percent = tail_app::ui_scale_step(c.settings.ui_scale_percent, up));
+}
+
 fn toggle_tab_position(cx: &mut App) {
     cx.update_global::<UiConfig, _>(|c, _| {
         c.settings.tab_position = if c.settings.tab_position == TabPosition::Top { TabPosition::Left } else { TabPosition::Top };
@@ -2692,6 +2710,8 @@ impl Render for TailApp {
             }))
             .on_action(cx.listener(|_, _: &ToggleTabPosition, _, cx| toggle_tab_position(cx)))
             .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| toggle_theme(cx)))
+            .on_action(cx.listener(|_, _: &LargerInterface, _, cx| step_ui_scale(true, cx)))
+            .on_action(cx.listener(|_, _: &SmallerInterface, _, cx| step_ui_scale(false, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, w, cx| this.toggle_settings(w, cx)))
             .on_action(cx.listener(|_, _: &ToggleAlwaysOnTop, _, cx| toggle_on_top(cx)))
             .on_action(cx.listener(|this, _: &FloatTab, w, cx| {
