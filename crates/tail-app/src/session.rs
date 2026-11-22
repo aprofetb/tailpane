@@ -61,6 +61,9 @@ pub struct Session {
     /// Text zoom of this tab (1.0 = the font size setting).
     #[serde(default = "one")]
     pub zoom: f32,
+    /// Show the lines as they are in the log, ignoring "Shorten lines" rules.
+    #[serde(default)]
+    pub original_lines: bool,
 }
 
 /// A line filter as the user set it: what to show, what to hide, and how
@@ -128,7 +131,7 @@ fn yes() -> bool {
 
 impl Session {
     pub fn new(spec: SourceSpec) -> Session {
-        Session { id: new_id(), spec, title: None, encoding: None, follow: true, filter: None, wrap: None, zoom: 1.0 }
+        Session { id: new_id(), spec, title: None, encoding: None, follow: true, filter: None, wrap: None, zoom: 1.0, original_lines: false }
     }
 
     /// Tab title: the custom title, the file name, or the snippet/command.
@@ -185,11 +188,13 @@ pub struct ViewPrefs {
     pub filter: Option<FilterState>,
     pub wrap: Option<bool>,
     pub zoom: f32,
+    /// Show the lines as they are in the log, ignoring "Shorten lines" rules.
+    pub original_lines: bool,
 }
 
 impl Default for ViewPrefs {
     fn default() -> Self {
-        ViewPrefs { follow: true, filter: None, wrap: None, zoom: 1.0 }
+        ViewPrefs { follow: true, filter: None, wrap: None, zoom: 1.0, original_lines: false }
     }
 }
 

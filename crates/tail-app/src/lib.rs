@@ -16,7 +16,7 @@ pub mod workspaces;
 pub use layout::{Axis, DropZone, LayoutNode, PaneId, SavedLayout};
 pub use remote::{AuthMethod, HostProfile, Snippet};
 pub use session::{FilterState, FlashOn, FloatPane, PipPane, Rect, Session, SessionId, SourceSpec, ViewPrefs, Workspace};
-pub use settings::{HighlightRule, InitialLoad, Settings, TabPosition, UI_SCALE_STEPS, ui_scale_step};
+pub use settings::{HighlightRule, InitialLoad, Settings, ShortenRule, TabPosition, UI_SCALE_STEPS, ui_scale_step};
 
 /// Tests that change `TAILPANE_HOME` run one at a time.
 #[cfg(test)]

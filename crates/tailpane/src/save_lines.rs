@@ -33,6 +33,8 @@ pub struct SaveJob {
     /// A text selection and the tab width: only the selected columns of each
     /// line's displayed text are written (as Copy does). `None` = whole lines.
     pub cut: Option<(Selection, usize)>,
+    /// The pane's "Shorten lines" rules: lines are written as the pane shows them.
+    pub shorten: Option<Arc<tail_core::Shortener>>,
 }
 
 impl SaveJob {
@@ -90,9 +92,13 @@ impl SaveJob {
                 continue;
             }
             for (i, text) in self.source.read_lines(first - shift, count).iter().enumerate() {
+                let text = match &self.shorten {
+                    Some(s) => s.apply(text),
+                    None => std::borrow::Cow::Borrowed(text.as_ref()),
+                };
                 match &self.cut {
                     None => out.write_all(text.as_bytes())?,
-                    Some((sel, tab)) => match sel.extract(first + i as u64, &highlight::expand(text, *tab)) {
+                    Some((sel, tab)) => match sel.extract(first + i as u64, &highlight::expand(&text, *tab)) {
                         Some(piece) => out.write_all(piece.as_bytes())?,
                         None => continue,
                     },
@@ -173,7 +179,7 @@ mod tests {
 
     fn job(s: &std::sync::Arc<tail_core::LogSource>, rows: Rows, cut: Option<(Selection, usize)>) -> SaveJob {
         let snap = s.snapshot();
-        SaveJob { source: s.clone(), rows, epoch: snap.reset_epoch, dropped: snap.dropped_lines, cut }
+        SaveJob { source: s.clone(), rows, epoch: snap.reset_epoch, dropped: snap.dropped_lines, cut, shorten: None }
     }
 
     #[test]
@@ -187,6 +193,24 @@ mod tests {
         assert_eq!(got[0], "line 2\tend");
         assert_eq!(got[9_996], "line 9998\tend");
         assert!(text.ends_with("\r\n"));
+    }
+
+    #[test]
+    fn writes_lines_as_the_pane_shows_them() {
+        let (dir, _eng, s) = source(20);
+        let out = dir.path().join("out.txt");
+        // Shorten rule: "line 7<TAB>end" is shown as "7<TAB>end"; only lines 10.. keep "line".
+        let (rules, errors) = tail_core::Shortener::new([(r"^line (\d)\t", "$1\t")]);
+        assert!(errors.is_empty());
+        let mut j = job(&s, Rows::Range(8, 11), None);
+        j.shorten = Some(std::sync::Arc::new(rules));
+        assert_eq!(j.write(&out).unwrap(), 3);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "8\tend\r\n9\tend\r\nline 10\tend\r\n");
+        // A text selection cuts the shown text (tab expanded to column 4).
+        j.cut = Some((Selection::Text { anchor: Pos { line: 8, col: 0 }, head: Pos { line: 8, col: 5 }, rect: false }, 4));
+        j.rows = Rows::Range(8, 9);
+        assert_eq!(j.write(&out).unwrap(), 1);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "8   e\r\n");
     }
 
     #[test]

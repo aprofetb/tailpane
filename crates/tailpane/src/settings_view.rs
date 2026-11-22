@@ -7,7 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tail_app::remote::Snippet;
-use tail_app::{FlashOn, HighlightRule, InitialLoad, Settings, TabPosition};
+use tail_app::{FlashOn, HighlightRule, InitialLoad, Settings, ShortenRule, TabPosition};
 
 use crate::app::TailApp;
 use crate::live::{UiConfig, update_settings};
@@ -19,6 +19,11 @@ struct RuleInputs {
     name: Entity<InputState>,
     pattern: Entity<InputState>,
     color: Entity<InputState>,
+}
+
+struct ShortenInputs {
+    pattern: Entity<InputState>,
+    show_as: Entity<InputState>,
 }
 
 struct SnippetInputs {
@@ -48,6 +53,9 @@ pub struct SettingsView {
     stream_mb: Entity<InputState>,
     recent_limit: Entity<InputState>,
     rules: Vec<RuleInputs>,
+    shorten: Vec<ShortenInputs>,
+    /// A line to try the "Shorten lines" rules on.
+    shorten_sample: Entity<InputState>,
     snippets: Vec<SnippetInputs>,
     _subs: Vec<Subscription>,
 }
@@ -85,6 +93,8 @@ impl SettingsView {
             stream_mb: mk(s.stream_buffer_mb.to_string(), window, cx),
             recent_limit: mk(s.recent_limit.to_string(), window, cx),
             rules: vec![],
+            shorten: vec![],
+            shorten_sample: cx.new(|cx| InputState::new(window, cx).placeholder("Paste a log line here to try the rules")),
             snippets: vec![],
             _subs: vec![],
         };
@@ -139,8 +149,40 @@ impl SettingsView {
         let e = v.recent_limit.clone();
         wire(&mut v, e, |s, e, cx| if let Some(n) = num::<usize>(e, cx) { s.recent_limit = n }, window, cx);
         v.rebuild_rules(window, cx);
+        v.rebuild_shorten(window, cx);
+        let sample = v.shorten_sample.clone();
+        let sub = cx.subscribe_in(&sample, window, |_, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        v._subs.push(sub);
         v.rebuild_snippets(Some(snippets), window, cx);
         v
+    }
+
+    /// Inputs for the "Shorten lines" rules (again after adding or deleting one).
+    fn rebuild_shorten(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rules = cx.global::<UiConfig>().settings.shorten_rules.clone();
+        self.shorten.clear();
+        for (i, r) in rules.iter().enumerate() {
+            let mk = |v: String, ph: &'static str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).default_value(v).placeholder(ph));
+            let si = ShortenInputs { pattern: mk(r.pattern.clone(), "Pattern (regex), e.g. ^(\\S+ \\S+) \\[.*?\\] (.*)$", window, cx), show_as: mk(r.show_as.clone(), "Show as, e.g. $1 $2 (empty = remove the match)", window, cx) };
+            for (is_pattern, e) in [(true, si.pattern.clone()), (false, si.show_as.clone())] {
+                let sub = cx.subscribe_in(&e, window, move |_, st, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        let val = st.read(cx).value().to_string();
+                        update_settings(cx, |s| {
+                            if let Some(r) = s.shorten_rules.get_mut(i) {
+                                if is_pattern { r.pattern = val } else { r.show_as = val }
+                            }
+                        });
+                    }
+                });
+                self._subs.push(sub);
+            }
+            self.shorten.push(si);
+        }
     }
 
     fn rebuild_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -291,6 +333,8 @@ impl Render for SettingsView {
         let s = cfg.settings.clone();
         let mono_used = cfg.mono_family.clone();
         let rule_errors = cfg.rule_errors.clone();
+        let shorten_errors = cfg.shorten_errors.clone();
+        let shortener = cfg.shorten.clone();
         let _ = window;
 
         let mut nav = v_flex().w(px(180.)).flex_none().gap_0p5().p_2().border_r_1().border_color(theme.border).h_full();
@@ -449,6 +493,67 @@ impl Render for SettingsView {
                                 this.rebuild_rules(w, cx);
                             }))),
                     )
+                    .child(div().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).child("SHORTEN LINES (show a shorter text for lines a pattern matches; the log itself is not changed)"))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(
+                        "Each rule replaces what its pattern (a regex) matches with the \"Show as\" text, where $1, $2… are the pattern's groups; \
+                         write ${1} when a letter or digit follows. Rules run top to bottom; lines no pattern matches stay as they are. \
+                         Find, Copy and Save use the shortened text. Filters still match the whole line. Highlight colours apply to the shortened text. \
+                         Right-click a log › Show original lines turns the rules off for that pane.",
+                    ))
+                    .children(shorten_errors.iter().map(|e| div().text_sm().text_color(theme.danger).child(e.clone())))
+                    .child({
+                        let mut list = v_flex().gap_2();
+                        for (i, (r, si)) in s.shorten_rules.iter().zip(self.shorten.iter()).enumerate() {
+                            list = list.child(
+                                h_flex()
+                                    .gap_2()
+                                    .p_2()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(Checkbox::new(("shorten-on", i)).checked(r.enabled).on_change(move |v: &bool, _, cx| {
+                                        let v = *v;
+                                        update_settings(cx, |s| s.shorten_rules[i].enabled = v)
+                                    }))
+                                    .child(div().flex_1().min_w_0().font_family(mono_used.clone()).child(Input::new(&si.pattern).small()))
+                                    .child(div().text_sm().text_color(theme.muted_foreground).child("show as"))
+                                    .child(div().w(px(260.)).font_family(mono_used.clone()).child(Input::new(&si.show_as).small()))
+                                    .child(Button::new(("shorten-del", i)).xsmall().ghost().icon(IconName::Delete).tooltip("Delete rule").on_click(cx.listener(move |this, _, w, cx| {
+                                        update_settings(cx, |s| {
+                                            if i < s.shorten_rules.len() {
+                                                s.shorten_rules.remove(i);
+                                            }
+                                        });
+                                        this.rebuild_shorten(w, cx);
+                                    }))),
+                            );
+                        }
+                        list
+                    })
+                    .child(h_flex().child(Button::new("shorten-add").small().outline().icon(IconName::Plus).label("Add rule").on_click(cx.listener(|this, _, w, cx| {
+                        update_settings(cx, |s| s.shorten_rules.push(ShortenRule::default()));
+                        this.rebuild_shorten(w, cx);
+                    }))))
+                    .child({
+                        // Try the rules on a pasted line.
+                        let sample = self.shorten_sample.read(cx).value().to_string();
+                        let shown = shortener.apply(&sample).into_owned();
+                        let note: SharedString = if sample.is_empty() {
+                            "".into()
+                        } else if shown == sample {
+                            "No rule matches this line: it is shown as it is.".into()
+                        } else {
+                            format!("Shown as ({} of {} characters):", shown.chars().count(), sample.chars().count()).into()
+                        };
+                        v_flex()
+                            .gap_1()
+                            .pt_2()
+                            .child(div().text_sm().child("Try it"))
+                            .child(div().font_family(mono_used.clone()).child(Input::new(&self.shorten_sample).small()))
+                            .when(!sample.is_empty(), |d| d.child(div().text_xs().text_color(theme.muted_foreground).child(note)))
+                            .when(!sample.is_empty() && shown != sample, |d| d.child(div().p_2().rounded(px(6.)).bg(theme.muted).font_family(mono_used.clone()).text_sm().child(SharedString::from(shown.clone()))))
+                    })
                     .into_any_element()
             }
             "Remote" => {

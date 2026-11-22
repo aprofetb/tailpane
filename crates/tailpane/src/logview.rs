@@ -16,7 +16,7 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tail_app::SessionId;
-use tail_core::{FilterSpec, LineFilter, LogSource, MatchOptions, Matcher, Snapshot};
+use tail_core::{FilterSpec, LineFilter, LogSource, MatchOptions, Matcher, Shortener, Snapshot};
 
 use crate::actions::*;
 use crate::highlight::{self, SegStyle};
@@ -78,8 +78,8 @@ pub enum LogViewEvent {
     Activated,
     /// The filter changed: text or options (persisted with the session).
     FilterChanged(Option<tail_app::FilterState>),
-    /// Per-pane wrap or zoom changed (persisted with the session).
-    PrefsChanged { wrap: Option<bool>, zoom: f32 },
+    /// Per-pane wrap, zoom or "show original lines" changed (persisted with the session).
+    PrefsChanged { wrap: Option<bool>, zoom: f32, original: bool },
     /// The view started following the end again (new lines count as seen).
     ReachedEnd,
     /// The find or filter bar opened or closed.
@@ -106,6 +106,8 @@ pub struct LogView {
     wrap_override: Option<bool>,
     /// Text zoom of this pane.
     pub zoom: f32,
+    /// Show the lines as they are in the log, ignoring "Shorten lines" rules.
+    show_original: bool,
     /// Layout of the last frame, for mouse hit-testing.
     last_cw: f32,
     last_gutter_w: f32,
@@ -163,6 +165,7 @@ impl LogView {
             sel: None,
             wrap_override,
             zoom: zoom.clamp(ZOOM_MIN, ZOOM_MAX),
+            show_original: false,
             last_cw: 8.0,
             last_gutter_w: 0.0,
             last_rh: 18.0,
@@ -184,6 +187,45 @@ impl LogView {
             visible_rows: 40,
             rendered_lines: Vec::new(),
             _subs: Vec::new(),
+        }
+    }
+
+    /// Starts with "Show original lines" on or off (as saved with the tab).
+    pub fn with_original(mut self, on: bool) -> Self {
+        self.show_original = on;
+        self
+    }
+
+    pub fn show_original(&self) -> bool {
+        self.show_original
+    }
+
+    pub fn toggle_original(&mut self, cx: &mut Context<Self>) {
+        self.show_original = !self.show_original;
+        // Columns of the two texts differ: a text selection or a horizontal
+        // scroll position would point at other characters.
+        self.sel = None;
+        self.scroll_x = 0.0;
+        if let Some(f) = &mut self.find {
+            f.current = None;
+        }
+        cx.emit(LogViewEvent::PrefsChanged { wrap: self.wrap_override, zoom: self.zoom, original: self.show_original });
+        cx.notify();
+    }
+
+    /// The "Shorten lines" rules this pane applies: `None` when there are
+    /// none or the pane shows original lines.
+    fn shortener(&self, cx: &App) -> Option<Arc<Shortener>> {
+        let s = &cx.global::<UiConfig>().shorten;
+        (!self.show_original && !s.is_empty()).then(|| s.clone())
+    }
+
+    /// Lines `start..start+count` as this pane shows them (shortened).
+    fn shown_lines(&self, start: u64, count: usize, cx: &App) -> Vec<tail_core::Line> {
+        let lines = self.source.read_lines(start, count);
+        match self.shortener(cx) {
+            Some(s) => lines.into_iter().map(|t| shown_line(&s, t)).collect(),
+            None => lines,
         }
     }
 
@@ -318,7 +360,10 @@ impl LogView {
         f.message = Some("searching…".into());
         let from = f.current.or(first_visible);
         let src = self.source.clone();
-        let task = cx.background_executor().spawn(async move { tail_core::search::find(&src, &m, from, forward, &cancel) });
+        // Find matches what the pane shows (shortened lines).
+        let shorten = cx.global::<UiConfig>().shorten.clone();
+        let shorten = (!self.show_original && !shorten.is_empty()).then_some(shorten);
+        let task = cx.background_executor().spawn(async move { tail_core::search::find(&src, &m, shorten.as_deref(), from, forward, &cancel) });
         f.task = Some(cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -521,15 +566,15 @@ impl LogView {
             (lo..=hi.min(lo + COPY_CAP - 1)).collect()
         };
         let text = match sel {
-            // Whole lines keep their original text (tabs included).
+            // Whole lines keep their text as shown (tabs included).
             Selection::Lines { .. } => match (lines.first(), self.is_filtered()) {
-                (Some(&first), false) => self.source.read_lines(first, lines.len()).iter().map(|s| s.as_ref()).collect::<Vec<_>>().join("\r\n"),
-                _ => lines.iter().filter_map(|l| self.source.read_lines(*l, 1).pop()).map(|s| s.to_string()).collect::<Vec<_>>().join("\r\n"),
+                (Some(&first), false) => self.shown_lines(first, lines.len(), cx).iter().map(|s| s.as_ref()).collect::<Vec<_>>().join("\r\n"),
+                _ => lines.iter().filter_map(|l| self.shown_lines(*l, 1, cx).pop()).map(|s| s.to_string()).collect::<Vec<_>>().join("\r\n"),
             },
             // Text selections use the displayed columns (tabs expanded).
             Selection::Text { .. } => {
                 let tab = cx.global::<UiConfig>().settings.tab_width as usize;
-                let shown: Vec<(u64, String)> = lines.iter().filter_map(|l| self.source.read_lines(*l, 1).pop().map(|t| (*l, highlight::expand(&t, tab).into_owned()))).collect();
+                let shown: Vec<(u64, String)> = lines.iter().filter_map(|l| self.shown_lines(*l, 1, cx).pop().map(|t| (*l, highlight::expand(&t, tab).into_owned()))).collect();
                 copy_text(&sel, shown.iter().map(|(n, t)| (*n, t.as_str())))
             }
         };
@@ -560,7 +605,7 @@ impl LogView {
             };
             (rows, None)
         };
-        Some(SaveJob { source: self.source.clone(), rows, epoch: snap.reset_epoch, dropped: snap.dropped_lines, cut })
+        Some(SaveJob { source: self.source.clone(), rows, epoch: snap.reset_epoch, dropped: snap.dropped_lines, cut, shorten: self.shortener(cx) })
     }
 
     /// Asks for a file and writes the selection or all shown lines to it.
@@ -675,7 +720,7 @@ impl LogView {
 
     fn line_text(&self, line: u64, cx: &App) -> String {
         let tab = cx.global::<UiConfig>().settings.tab_width as usize;
-        self.source.read_lines(line, 1).pop().map(|t| highlight::expand(&t, tab).into_owned()).unwrap_or_default()
+        self.shown_lines(line, 1, cx).pop().map(|t| highlight::expand(&t, tab).into_owned()).unwrap_or_default()
     }
 
     pub fn wrap(&self, cx: &App) -> bool {
@@ -726,7 +771,7 @@ impl LogView {
         let now = self.wrap(cx);
         self.wrap_override = Some(!now);
         self.scroll_x = 0.0;
-        cx.emit(LogViewEvent::PrefsChanged { wrap: self.wrap_override, zoom: self.zoom });
+        cx.emit(LogViewEvent::PrefsChanged { wrap: self.wrap_override, zoom: self.zoom, original: self.show_original });
         cx.notify();
     }
 
@@ -734,7 +779,7 @@ impl LogView {
         let z = ((z * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX);
         if (z - self.zoom).abs() > f32::EPSILON {
             self.zoom = z;
-            cx.emit(LogViewEvent::PrefsChanged { wrap: self.wrap_override, zoom: self.zoom });
+            cx.emit(LogViewEvent::PrefsChanged { wrap: self.wrap_override, zoom: self.zoom, original: self.show_original });
             cx.notify();
         }
     }
@@ -800,6 +845,16 @@ impl LogView {
             self.sel = None; // a plain click clears the selection
         }
     }
+}
+
+/// `line` as shown with the "Shorten lines" rules `s` (the same `Arc` when
+/// no rule matches).
+fn shown_line(s: &Shortener, line: tail_core::Line) -> tail_core::Line {
+    let shorter = match s.apply(&line) {
+        std::borrow::Cow::Owned(t) => Some(t),
+        std::borrow::Cow::Borrowed(_) => None,
+    };
+    shorter.map(Into::into).unwrap_or(line)
 }
 
 fn short_regex_error(e: &str) -> String {
@@ -880,6 +935,12 @@ impl Render for LogView {
                 }
             };
             (nos.into_iter().take(texts.len()).map(Some).collect(), texts)
+        };
+        // "Shorten lines" rules: from here on a line is its shown text.
+        let shortener = (!self.show_original && !cfg.shorten.is_empty()).then(|| cfg.shorten.clone());
+        let texts: Vec<tail_core::Line> = match &shortener {
+            Some(s) => texts.into_iter().map(|t| shown_line(s, t)).collect(),
+            None => texts,
         };
 
         let max_no = snap.dropped_lines + snap.line_count;
@@ -1239,9 +1300,10 @@ impl Render for LogView {
                 let me = cx.entity().downgrade();
                 move |menu, _, cx| {
                     // (has a selection, shows any line), as the menu opens.
-                    let (has_sel, has_rows) = me
-                        .read_with(cx, |v, _| (v.sel.is_some_and(|s| !s.is_empty()), v.row_count(&v.source.snapshot()) > 0))
-                        .unwrap_or((false, false));
+                    let (has_sel, has_rows, original) = me
+                        .read_with(cx, |v, _| (v.sel.is_some_and(|s| !s.is_empty()), v.row_count(&v.source.snapshot()) > 0, v.show_original))
+                        .unwrap_or((false, false, false));
+                    let no_rules = cx.global::<UiConfig>().shorten.is_empty();
                     menu.action_context(focus.clone())
                         .menu("Copy", Box::new(CopySelection))
                         .menu("Select all", Box::new(SelectAll))
@@ -1250,6 +1312,7 @@ impl Render for LogView {
                         .menu_with_disabled("Save shown lines to file…", Box::new(SaveShownLines), !has_rows)
                         .separator()
                         .menu("Wrap long lines (this pane)", Box::new(ToggleWrap))
+                        .menu_with_check_and_disabled("Show original lines (this pane)", original, Box::new(ToggleOriginalLines), no_rules)
                         .menu("Zoom in", Box::new(ZoomIn))
                         .menu("Zoom out", Box::new(ZoomOut))
                         .menu("Reset zoom", Box::new(ZoomReset))
@@ -1291,6 +1354,7 @@ impl Render for LogView {
             .on_action(cx.listener(|this, _: &LineDown, _, cx| this.scroll_rows(1, cx)))
             .on_action(cx.listener(|this, _: &ClearView, _, cx| this.clear_view(cx)))
             .on_action(cx.listener(|this, _: &ToggleWrap, _, cx| this.toggle_wrap(cx)))
+            .on_action(cx.listener(|this, _: &ToggleOriginalLines, _, cx| this.toggle_original(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.set_zoom(this.zoom + 0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.set_zoom(this.zoom - 0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.set_zoom(1.0, cx)))

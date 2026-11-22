@@ -36,6 +36,8 @@ A fast log tail viewer for Windows 11.
   smaller, buttons, tabs, menus and log text alike, on top of Windows' display scaling. Applies at once.
   Also in the title bar's theme menu › Interface scale, and as "Larger interface" / "Smaller
   interface" (one step; no keys by default, assign them in Settings › Keyboard shortcuts).
+- Shorten lines (Settings › Highlighting): rules that show a shorter text for the lines a pattern
+  matches, e.g. drop the thread name and the package prefix. Display only; see "Shorten lines" below.
 - Import/Export (Settings › Import / Export): one `.tailpane` file with settings, hosts, workspaces,
   host keys and themes; SSH passwords optionally included, encrypted with an export password.
 - Find, include/exclude filter, highlight rules, go to line, clear view.
@@ -193,6 +195,31 @@ The "Will run" preview and the session info show the script readable.
 Any command can clear its tab by printing `ESC ] tailpane;reset;NAME BEL` (NAME optional, shown in a
 marker line); the rotating snippet uses this when it moves to the next file.
 
+## Shorten lines
+
+Settings › Highlighting › Shorten lines: each rule has a pattern (a regex) and a "Show as" text. What
+the pattern matches is replaced by the "Show as" text, where `$1`, `$2`… are the pattern's groups
+(`${1}` when a letter or digit follows, `$0` = the whole match; empty removes the match). Example:
+
+| | |
+|---|---|
+| Line | `2026-11-22 15:30:04.611 [http-nio-8191-exec-5] [gtimer] INFO  m.s.io.ws.PublicComplaintProcessor - done` |
+| Pattern | `^(\S+ \S+) \[[^\]]*\] \[[^\]]*\] (\w+\s+)(?:[\w$]+\.)*([\w$]+ - .*)$` |
+| Show as | `$1 $2$3` |
+| Shown | `2026-11-22 15:30:04.611 INFO  PublicComplaintProcessor - done` |
+
+Rules run top to bottom, each on the result of the one before, and replace every match in the line.
+Lines no pattern matches stay as they are, so a rule written for one log format leaves other logs
+alone. The "Try it" box shows what a pasted line becomes. The log itself is never changed.
+
+- Find, Copy and Save lines use the shortened text (what the pane shows).
+- The filter still matches the whole original line, so you can filter by text a rule removed
+  (e.g. a thread name).
+- Highlight colours apply to the shortened text: a highlight rule for removed text no longer colours.
+- Right-click a log › Show original lines (this pane) turns the rules off for that pane, floating
+  copy or PiP window; it is saved with the tab. It can get a shortcut in Settings › Keyboard shortcuts.
+- With rules on, Find in a very large log is slower: every line searched is shortened first.
+
 ## Themes
 
 Settings › Appearance › Theme: Follow system, Light, Dark, or any installed theme. Extra themes are
@@ -240,7 +267,7 @@ width, status bar. Reading: file check interval, background-tab check interval, 
 busy-log threshold, default encoding (per tab: right-click › Encoding), whole file or last N MB,
 longest line shown, strip ANSI colour codes, stream buffer size. Behaviour: follow on open, keep the
 window on top, Efficiency mode while minimized (Windows' low-priority, power-saving mode, used while the main window is minimized and no picture-in-picture window is open; on by default), picture-in-picture defaults, recent files. Workspaces: see above. Highlighting: rules (text or regex, case, colour or `#rrggbb`,
-whole line). Remote: hosts and snippets.
+whole line), and the Shorten lines rules. Remote: hosts and snippets.
 
 ## Files
 

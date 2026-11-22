@@ -332,9 +332,19 @@ fn filter_tracks_growth_and_find_wraps() {
 
     let m = Matcher::new("item 150", MatchOptions::default()).unwrap();
     let no = AtomicBool::new(false);
-    assert_eq!(tail_core::search::find(&s, &m, Some(10), true, &no), Some(150));
-    assert_eq!(tail_core::search::find(&s, &m, Some(200), true, &no), Some(150), "wraps");
-    assert_eq!(tail_core::search::find(&s, &m, Some(200), false, &no), Some(150));
+    assert_eq!(tail_core::search::find(&s, &m, None, Some(10), true, &no), Some(150));
+    assert_eq!(tail_core::search::find(&s, &m, None, Some(200), true, &no), Some(150), "wraps");
+    assert_eq!(tail_core::search::find(&s, &m, None, Some(200), false, &no), Some(150));
+
+    // With "Shorten lines" rules, find matches the shown text: here "item "
+    // is shown as "#", so "item 150" is gone and "#150" is there.
+    let (short, errors) = tail_core::Shortener::new([("item ", "#")]);
+    assert!(errors.is_empty());
+    assert_eq!(tail_core::search::find(&s, &m, Some(&short), Some(10), true, &no), None);
+    let shown = Matcher::new("#150", MatchOptions::default()).unwrap();
+    assert_eq!(tail_core::search::find(&s, &shown, Some(&short), Some(10), true, &no), Some(150));
+    assert_eq!(tail_core::search::find(&s, &shown, Some(&short), Some(200), false, &no), Some(150));
+    assert_eq!(tail_core::search::find(&s, &shown, None, Some(10), true, &no), None);
 }
 
 #[test]
@@ -365,7 +375,7 @@ fn legacy_encoding_search_matches_non_ascii_text() {
     wait_for("indexed", || s.snapshot().line_count == 2);
     let m = Matcher::new("überlauf", MatchOptions::default()).unwrap();
     let no = AtomicBool::new(false);
-    assert_eq!(tail_core::search::find(&s, &m, None, true, &no), Some(0));
+    assert_eq!(tail_core::search::find(&s, &m, None, None, true, &no), Some(0));
     let f = LineFilter::start(s.clone(), FilterSpec { include: vec![m], exclude: vec![] });
     wait_for("filtered", || f.evaluated() == 2);
     assert_eq!(f.rows(0, 10), vec![0]);

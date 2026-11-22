@@ -49,6 +49,25 @@ impl Default for HighlightRule {
     }
 }
 
+/// Shows a shorter text for the lines a pattern matches. Display only: the
+/// log is not changed, and filters still see the whole line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortenRule {
+    pub enabled: bool,
+    /// A regex. Every match is replaced by `show_as`.
+    pub pattern: String,
+    /// What to show instead of the match: text with `$1`, `${name}` for the
+    /// pattern's groups (`$0` = the whole match). Empty removes the match.
+    pub show_as: String,
+}
+
+impl Default for ShortenRule {
+    fn default() -> Self {
+        ShortenRule { enabled: true, pattern: String::new(), show_as: String::new() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -100,6 +119,8 @@ pub struct Settings {
     pub pip_flash: bool,
     pub pip_flash_on: crate::session::FlashOn,
     pub highlight_rules: Vec<HighlightRule>,
+    /// "Shorten lines" rules, applied top to bottom.
+    pub shorten_rules: Vec<ShortenRule>,
     pub recent_files: Vec<PathBuf>,
     pub recent_limit: usize,
     /// Changed keyboard shortcuts: action id -> shortcuts (an empty list
@@ -150,6 +171,7 @@ impl Default for Settings {
             pip_flash: true,
             pip_flash_on: crate::session::FlashOn::Shown,
             highlight_rules: default_highlight_rules(),
+            shorten_rules: Vec::new(),
             recent_files: Vec::new(),
             recent_limit: 20,
             keybindings: Default::default(),

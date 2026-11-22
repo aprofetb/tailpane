@@ -4,6 +4,13 @@
 
 New:
 
+- Shorten lines (Settings › Highlighting): rules that show a shorter text for the lines a pattern
+  matches. Each rule is a regex and a "Show as" text with `$1`, `$2`… for the pattern's groups, e.g.
+  to drop the thread name and the package prefix of a Java log line. Display only: the log is not
+  changed, and lines no pattern matches stay as they are. Find, Copy and Save lines use the shortened
+  text; the filter still matches the whole original line. A "Try it" box shows what a pasted line
+  becomes. Right-click a log › Show original lines (this pane) turns the rules off for one pane,
+  floating copy or PiP window (saved with the tab; no keys by default).
 - Settings › Appearance › Interface scale (80 % to 200 %, default 100 %): makes everything in Tailpane
   larger or smaller (buttons, tabs, menus, dialogs, PiP windows and log text alike) on top of Windows'
   display scaling, for Tailpane only. It applies at once to every open window; Font size and per-pane

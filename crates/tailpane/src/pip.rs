@@ -74,7 +74,7 @@ pub fn open(pp: PipPane, title: SharedString, source: Arc<LogSource>, app: WeakE
 
 impl PipView {
     fn new(pp: PipPane, title: SharedString, source: Arc<LogSource>, app: WeakEntity<TailApp>, main: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let view = cx.new(|cx| LogView::new(pp.session.clone(), source, pp.view.follow, pp.view.wrap, pp.view.zoom, cx));
+        let view = cx.new(|cx| LogView::new(pp.session.clone(), source, pp.view.follow, pp.view.wrap, pp.view.zoom, cx).with_original(pp.view.original_lines));
         if let Some(f) = &pp.view.filter {
             view.update(cx, |v, cx| {
                 v.restore_filter(f, window, cx);
@@ -93,11 +93,12 @@ impl PipView {
                     this.ready = false;
                     this.save(move |p| p.view.filter = f, cx);
                 }
-                LogViewEvent::PrefsChanged { wrap, zoom } => {
-                    let (wrap, zoom) = (*wrap, *zoom);
+                LogViewEvent::PrefsChanged { wrap, zoom, original } => {
+                    let (wrap, zoom, original) = (*wrap, *zoom, *original);
                     this.save(move |p| {
                         p.view.wrap = wrap;
                         p.view.zoom = zoom;
+                        p.view.original_lines = original;
                     }, cx);
                     cx.notify();
                 }

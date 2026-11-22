@@ -9,6 +9,7 @@ use std::time::Duration;
 use parking_lot::RwLock;
 
 use crate::encoding::TextEncoding;
+use crate::shorten::Shortener;
 use crate::source::LogSource;
 
 /// Longest line prefix searched.
@@ -57,13 +58,15 @@ impl Matcher {
 }
 
 /// Finds the next line matching `m`, starting after (`forward`) or before
-/// `from`, wrapping around once. Returns the line number.
-pub fn find(src: &LogSource, m: &Matcher, from: Option<u64>, forward: bool, cancel: &AtomicBool) -> Option<u64> {
+/// `from`, wrapping around once. Returns the line number. With `shorten`,
+/// a line matches by its shown (shortened) text, which costs decoding and
+/// rewriting every scanned line.
+pub fn find(src: &LogSource, m: &Matcher, shorten: Option<&Shortener>, from: Option<u64>, forward: bool, cancel: &AtomicBool) -> Option<u64> {
     // A stream may drop old lines while we scan; then numbers shift and the
     // scan is repeated (a few times at most).
     for _ in 0..3 {
         let generation = src.content_gen();
-        let r = find_once(src, m, from, forward, cancel);
+        let r = find_once(src, m, shorten, from, forward, cancel);
         if src.content_gen() == generation {
             return r;
         }
@@ -71,19 +74,24 @@ pub fn find(src: &LogSource, m: &Matcher, from: Option<u64>, forward: bool, canc
     None
 }
 
-fn find_once(src: &LogSource, m: &Matcher, from: Option<u64>, forward: bool, cancel: &AtomicBool) -> Option<u64> {
+fn find_once(src: &LogSource, m: &Matcher, shorten: Option<&Shortener>, from: Option<u64>, forward: bool, cancel: &AtomicBool) -> Option<u64> {
     let total = src.snapshot().line_count;
     if total == 0 {
         return None;
     }
     let enc = src.encoding();
+    let shorten = shorten.filter(|s| !s.is_empty());
+    let is_match = |raw: &[u8]| match shorten {
+        Some(s) => m.is_match(&s.apply(&enc.decode(raw))),
+        None => m.is_match_raw(enc, raw),
+    };
     let scan_fwd = |a: u64, b: u64| -> Option<u64> {
         let mut hit = None;
         src.scan_raw(a, b, SEARCH_LINE_CAP, |n, raw| {
             if cancel.load(Ordering::Relaxed) {
                 return false;
             }
-            if m.is_match_raw(enc, raw) {
+            if is_match(raw) {
                 hit = Some(n);
                 return false;
             }
@@ -106,7 +114,7 @@ fn find_once(src: &LogSource, m: &Matcher, from: Option<u64>, forward: bool, can
                 let begin = end.saturating_sub(8192).max(lo);
                 let mut last = None;
                 src.scan_raw(begin, end, SEARCH_LINE_CAP, |n, raw| {
-                    if m.is_match_raw(enc, raw) {
+                    if is_match(raw) {
                         last = Some(n);
                     }
                     true

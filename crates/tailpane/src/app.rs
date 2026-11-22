@@ -355,7 +355,7 @@ impl TailApp {
         };
         let follow = s.follow && settings.follow_on_open;
         let id = s.id.clone();
-        let view = cx.new(|cx| LogView::new(id.clone(), source.clone(), follow, s.wrap, s.zoom, cx));
+        let view = cx.new(|cx| LogView::new(id.clone(), source.clone(), follow, s.wrap, s.zoom, cx).with_original(s.original_lines));
         if let Some(f) = &s.filter {
             view.update(cx, |v, cx| v.restore_filter(f, window, cx));
         }
@@ -375,10 +375,11 @@ impl TailApp {
                 }
                 this.schedule_save(cx);
             }
-            LogViewEvent::PrefsChanged { wrap, zoom } => {
+            LogViewEvent::PrefsChanged { wrap, zoom, original } => {
                 if let Some(s) = this.ws.session_mut(&sid) {
                     s.wrap = *wrap;
                     s.zoom = *zoom;
+                    s.original_lines = *original;
                 }
                 this.schedule_save(cx);
                 cx.notify(); // pane header shows the zoom level
@@ -1270,16 +1271,16 @@ impl TailApp {
         self.ws.pips.retain(|p| !matches(&p.session));
     }
 
-    /// Wrap and zoom of the tab's grid view, for a new copy.
+    /// Wrap, zoom and "show original lines" of the tab's grid view, for a new copy.
     fn copy_prefs(&self, id: &SessionId, cx: &App) -> ViewPrefs {
-        let (wrap, zoom) = match self.live.get(id) {
+        let (wrap, zoom, original_lines) = match self.live.get(id) {
             Some(l) => {
                 let v = l.view.read(cx);
-                (v.wrap_override(), v.zoom)
+                (v.wrap_override(), v.zoom, v.show_original())
             }
-            None => (None, 1.0),
+            None => (None, 1.0, false),
         };
-        ViewPrefs { follow: true, filter: None, wrap, zoom }
+        ViewPrefs { follow: true, filter: None, wrap, zoom, original_lines }
     }
 
     /// Opens a floating copy of a tab over the grid.
@@ -1305,7 +1306,7 @@ impl TailApp {
     fn start_float(&mut self, fp: &FloatPane, window: &mut Window, cx: &mut Context<Self>) {
         let Some(l) = self.live.get(&fp.session) else { return };
         let source = l.source.clone();
-        let view = cx.new(|cx| LogView::new(fp.session.clone(), source, fp.view.follow, fp.view.wrap, fp.view.zoom, cx));
+        let view = cx.new(|cx| LogView::new(fp.session.clone(), source, fp.view.follow, fp.view.wrap, fp.view.zoom, cx).with_original(fp.view.original_lines));
         if let Some(f) = &fp.view.filter {
             view.update(cx, |v, cx| v.restore_filter(f, window, cx));
         }
@@ -1321,10 +1322,11 @@ impl TailApp {
                 }
                 this.schedule_save(cx);
             }
-            LogViewEvent::PrefsChanged { wrap, zoom } => {
+            LogViewEvent::PrefsChanged { wrap, zoom, original } => {
                 if let Some(x) = this.ws.floats.iter_mut().find(|x| x.id == fid) {
                     x.view.wrap = *wrap;
                     x.view.zoom = *zoom;
+                    x.view.original_lines = *original;
                 }
                 this.schedule_save(cx);
                 cx.notify();

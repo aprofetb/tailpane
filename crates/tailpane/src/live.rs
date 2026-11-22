@@ -9,7 +9,7 @@ use gpui_kit::*;
 use tail_app::credentials;
 use tail_app::remote::{AuthMethod, HostsFile, render_template};
 use tail_app::{Session, Settings, SourceSpec};
-use tail_core::{Engine, LogSource, ProcessFeed};
+use tail_core::{Engine, LogSource, ProcessFeed, Shortener};
 use tail_ssh::{FeedConfig, HostKeyStatus, HostKeyVerifier, SshAuth, SshFeed, SshTarget};
 
 use crate::highlight::{self, CompiledRule};
@@ -19,6 +19,9 @@ pub struct UiConfig {
     pub settings: Settings,
     pub rules: Arc<Vec<CompiledRule>>,
     pub rule_errors: Vec<String>,
+    /// The enabled "Shorten lines" rules (empty when there are none).
+    pub shorten: Arc<Shortener>,
+    pub shorten_errors: Vec<String>,
     /// Verified monospace family (falls back if the configured one is missing).
     pub mono_family: SharedString,
 }
@@ -28,8 +31,9 @@ impl Global for UiConfig {}
 impl UiConfig {
     pub fn new(settings: Settings, cx: &App) -> UiConfig {
         let (rules, rule_errors) = highlight::compile(&settings.highlight_rules);
+        let (shorten, shorten_errors) = Shortener::new(settings.shorten_rules.iter().filter(|r| r.enabled).map(|r| (r.pattern.as_str(), r.show_as.as_str())));
         let mono_family = pick_font(&settings.font_family, cx);
-        UiConfig { settings, rules: Arc::new(rules), rule_errors, mono_family }
+        UiConfig { settings, rules: Arc::new(rules), rule_errors, shorten: Arc::new(shorten), shorten_errors, mono_family }
     }
     pub fn row_height(&self) -> f32 {
         (self.settings.font_size * self.settings.line_height).round().max(8.0)
