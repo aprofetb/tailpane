@@ -623,6 +623,7 @@ impl TailApp {
     fn on_settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let s = self.settings(cx).clone();
         crate::theme::apply(&s.theme, Some(window), cx);
+        crate::winutil::set_ui_scale(s.ui_scale_percent);
         for (id, l) in &self.live {
             let enc = self.ws.session(id).and_then(|x| x.encoding.clone());
             let new = s.source_options(enc.as_deref());

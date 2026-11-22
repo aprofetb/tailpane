@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+New:
+
+- Settings › Appearance › Interface scale (80 % to 200 %, default 100 %): makes everything in Tailpane
+  larger or smaller (buttons, tabs, menus, dialogs, PiP windows and log text alike) on top of Windows'
+  display scaling, for Tailpane only. It applies at once to every open window; Font size and per-pane
+  zoom stay relative to it. A change to GPUI's Windows backend, kept in `vendor/` (see
+  `vendor/README.md`).
+
+Fixes:
+
+- Settings rows with many choices (Theme, Interface scale) wrap onto a second line in a narrow window
+  instead of running past the right edge.
+
 ## 0.6.0 (2026-11-19)
 
 Performance:

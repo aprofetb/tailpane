@@ -28,6 +28,8 @@ pub(crate) const WM_GPUI_FORCE_UPDATE_WINDOW: u32 = WM_USER + 5;
 pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_USER + 6;
 pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
+/// Tailpane patch: the interface scale changed (see `ui_scale`).
+pub(crate) const WM_GPUI_UI_SCALE_CHANGED: u32 = WM_USER + 11;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
@@ -160,6 +162,7 @@ impl WindowsWindowInner {
             WM_GPUI_CURSOR_STYLE_CHANGED
             | WM_GPUI_FORCE_UPDATE_WINDOW
             | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
+            WM_GPUI_UI_SCALE_CHANGED => self.handle_ui_scale_changed(handle),
             _ => None,
         };
         if let Some(n) = handled {
@@ -881,7 +884,8 @@ impl WindowsWindowInner {
         let new_dpi = wparam.loword() as f32;
 
         let is_maximized = self.state.is_maximized();
-        let new_scale_factor = new_dpi / USER_DEFAULT_SCREEN_DPI as f32;
+        // Tailpane patch: times the app's interface scale (see `ui_scale`).
+        let new_scale_factor = scale_for_dpi(new_dpi);
         self.state.scale_factor.set(new_scale_factor);
         self.state.border_offset.update(handle).log_err();
 
@@ -1304,6 +1308,29 @@ impl WindowsWindowInner {
                 }
             })
             .detach();
+    }
+
+    /// Tailpane patch: applies a new interface scale. The window keeps its
+    /// size on screen; its logical size, text and layout follow the new scale.
+    fn handle_ui_scale_changed(&self, handle: HWND) -> Option<isize> {
+        let scale_factor = scale_for_dpi(unsafe { GetDpiForWindow(handle) } as f32);
+        if scale_factor == self.state.scale_factor.get() {
+            return Some(0);
+        }
+        self.state.scale_factor.set(scale_factor);
+        self.state.direct_manipulation.set_scale_factor(scale_factor);
+        // A minimized window gets the new size from WM_SIZE when restored.
+        if unsafe { IsIconic(handle) }.as_bool() {
+            return Some(0);
+        }
+        let mut rect = RECT::default();
+        unsafe { GetClientRect(handle, &mut rect) }.log_err();
+        let device_size = size(
+            DevicePixels((rect.right - rect.left).max(1)),
+            DevicePixels((rect.bottom - rect.top).max(1)),
+        );
+        self.handle_size_change(device_size, scale_factor, false);
+        Some(0)
     }
 
     fn handle_gpui_events(

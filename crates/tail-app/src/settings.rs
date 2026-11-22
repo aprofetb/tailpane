@@ -55,6 +55,9 @@ pub struct Settings {
     // Appearance
     /// `"system"`, `"light"`, `"dark"`, or the name of an installed theme.
     pub theme: String,
+    /// Size of everything in Tailpane, log text included, in percent of
+    /// Windows' display scaling (100 = as Windows draws other apps).
+    pub ui_scale_percent: u16,
     pub tab_position: TabPosition,
     pub sidebar_width: f32,
     pub font_family: String,
@@ -108,6 +111,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: "system".into(),
+            ui_scale_percent: 100,
             tab_position: TabPosition::Top,
             sidebar_width: 240.0,
             font_family: "Cascadia Mono".into(),
@@ -181,6 +185,7 @@ impl Settings {
     /// Clamps values a hand-edited file could break.
     pub fn sanitize(&mut self) {
         self.font_size = self.font_size.clamp(6.0, 48.0);
+        self.ui_scale_percent = self.ui_scale_percent.clamp(50, 300);
         self.line_height = self.line_height.clamp(1.0, 3.0);
         self.poll_interval_ms = self.poll_interval_ms.clamp(20, 10_000);
         self.hidden_poll_interval_ms = self.hidden_poll_interval_ms.clamp(self.poll_interval_ms, 60_000);
@@ -230,9 +235,13 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"font_size": 99, "theme": "dark"}"#).unwrap();
         assert_eq!(s.theme, "dark");
         assert_eq!(s.font_family, "Cascadia Mono");
+        assert_eq!(s.ui_scale_percent, 100);
         let mut s = s;
         s.sanitize();
         assert_eq!(s.font_size, 48.0);
+        let mut s: Settings = serde_json::from_str(r#"{"ui_scale_percent": 1000}"#).unwrap();
+        s.sanitize();
+        assert_eq!(s.ui_scale_percent, 300);
     }
 
     #[test]

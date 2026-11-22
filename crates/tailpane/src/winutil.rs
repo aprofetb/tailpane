@@ -9,6 +9,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
 };
 
+/// Sets the interface scale (Settings › Appearance) for every Tailpane window
+/// of this process, open or still to open.
+pub fn set_ui_scale(percent: u16) {
+    gpui_windows::set_ui_scale(f32::from(percent) / 100.0);
+}
+
 /// Puts this process in Windows' Efficiency mode (EcoQoS plus low priority,
 /// the leaf icon in Task Manager), or back to how it was started.
 pub fn set_efficiency_mode(on: bool) {

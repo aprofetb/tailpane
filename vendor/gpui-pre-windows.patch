@@ -1,6 +1,6 @@
-diff -ru --strip-trailing-cr a/src/direct_manipulation.rs b/src/direct_manipulation.rs
---- a/src/direct_manipulation.rs	2006-07-23 21:21:28.000000000 -0400
-+++ b/src/direct_manipulation.rs	2026-11-18 22:50:55.903571300 -0500
+diff -ruN --strip-trailing-cr a/src/direct_manipulation.rs b/src/direct_manipulation.rs
+--- a/src/direct_manipulation.rs	2026-11-22 13:58:21.942143900 -0500
++++ b/src/direct_manipulation.rs	2026-11-22 13:58:22.109528600 -0500
 @@ -111,6 +111,16 @@
          }
      }
@@ -18,10 +18,50 @@ diff -ru --strip-trailing-cr a/src/direct_manipulation.rs b/src/direct_manipulat
      pub fn drain_events(&self) -> Vec<PlatformInput> {
          std::mem::take(&mut *self.pending_events.borrow_mut())
      }
-diff -ru --strip-trailing-cr a/src/events.rs b/src/events.rs
---- a/src/events.rs	2006-07-23 21:21:28.000000000 -0400
-+++ b/src/events.rs	2026-11-18 22:50:55.905173900 -0500
-@@ -267,6 +267,8 @@
+diff -ruN --strip-trailing-cr a/src/display.rs b/src/display.rs
+--- a/src/display.rs	2026-11-22 13:58:21.985147600 -0500
++++ b/src/display.rs	2026-11-22 13:58:22.120529000 -0500
+@@ -7,10 +7,7 @@
+     Win32::{
+         Foundation::*,
+         Graphics::Gdi::*,
+-        UI::{
+-            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+-            WindowsAndMessaging::USER_DEFAULT_SCREEN_DPI,
+-        },
++        UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+     },
+     core::*,
+ };
+@@ -240,5 +237,6 @@
+     let mut dpi_y = 0;
+     unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }?;
+     assert_eq!(dpi_x, dpi_y);
+-    Ok(dpi_x as f32 / USER_DEFAULT_SCREEN_DPI as f32)
++    // Tailpane patch: times the app's interface scale (see `ui_scale`).
++    Ok(crate::scale_for_dpi(dpi_x as f32))
+ }
+diff -ruN --strip-trailing-cr a/src/events.rs b/src/events.rs
+--- a/src/events.rs	2026-11-22 13:58:21.998171300 -0500
++++ b/src/events.rs	2026-11-22 13:58:22.112528200 -0500
+@@ -28,6 +28,8 @@
+ pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_USER + 6;
+ pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
+ pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
++/// Tailpane patch: the interface scale changed (see `ui_scale`).
++pub(crate) const WM_GPUI_UI_SCALE_CHANGED: u32 = WM_USER + 11;
+ 
+ const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
+ 
+@@ -160,6 +162,7 @@
+             WM_GPUI_CURSOR_STYLE_CHANGED
+             | WM_GPUI_FORCE_UPDATE_WINDOW
+             | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
++            WM_GPUI_UI_SCALE_CHANGED => self.handle_ui_scale_changed(handle),
+             _ => None,
+         };
+         if let Some(n) = handled {
+@@ -267,6 +270,8 @@
              self.state
                  .invalidate_devices
                  .store(true, std::sync::atomic::Ordering::Release);
@@ -30,7 +70,47 @@ diff -ru --strip-trailing-cr a/src/events.rs b/src/events.rs
          }
          if let Some(mut callback) = self.state.callbacks.resize.take() {
              callback(new_logical_size, scale_factor);
-@@ -1346,6 +1348,8 @@
+@@ -879,7 +884,8 @@
+         let new_dpi = wparam.loword() as f32;
+ 
+         let is_maximized = self.state.is_maximized();
+-        let new_scale_factor = new_dpi / USER_DEFAULT_SCREEN_DPI as f32;
++        // Tailpane patch: times the app's interface scale (see `ui_scale`).
++        let new_scale_factor = scale_for_dpi(new_dpi);
+         self.state.scale_factor.set(new_scale_factor);
+         self.state.border_offset.update(handle).log_err();
+ 
+@@ -1304,6 +1310,29 @@
+             .detach();
+     }
+ 
++    /// Tailpane patch: applies a new interface scale. The window keeps its
++    /// size on screen; its logical size, text and layout follow the new scale.
++    fn handle_ui_scale_changed(&self, handle: HWND) -> Option<isize> {
++        let scale_factor = scale_for_dpi(unsafe { GetDpiForWindow(handle) } as f32);
++        if scale_factor == self.state.scale_factor.get() {
++            return Some(0);
++        }
++        self.state.scale_factor.set(scale_factor);
++        self.state.direct_manipulation.set_scale_factor(scale_factor);
++        // A minimized window gets the new size from WM_SIZE when restored.
++        if unsafe { IsIconic(handle) }.as_bool() {
++            return Some(0);
++        }
++        let mut rect = RECT::default();
++        unsafe { GetClientRect(handle, &mut rect) }.log_err();
++        let device_size = size(
++            DevicePixels((rect.right - rect.left).max(1)),
++            DevicePixels((rect.bottom - rect.top).max(1)),
++        );
++        self.handle_size_change(device_size, scale_factor, false);
++        Some(0)
++    }
++
+     fn handle_gpui_events(
+         &self,
+         handle: HWND,
+@@ -1346,6 +1375,8 @@
  
      fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
          self.state.direct_manipulation.on_pointer_hit_test(wparam);
@@ -39,7 +119,7 @@ diff -ru --strip-trailing-cr a/src/events.rs b/src/events.rs
          None
      }
  
-@@ -1356,6 +1360,8 @@
+@@ -1356,6 +1387,8 @@
              if force_render {
                  self.state.force_render_pending.set(true);
              }
@@ -48,7 +128,7 @@ diff -ru --strip-trailing-cr a/src/events.rs b/src/events.rs
              // Validate the region so a nested message pump doesn't keep
              // re-dispatching WM_PAINT for the still-invalid region in a busy
              // loop until the in-progress draw unwinds. The vsync thread
-@@ -1367,9 +1373,11 @@
+@@ -1367,9 +1400,11 @@
          };
          let mut request_frame = self.state.callbacks.request_frame.take()?;
  
@@ -60,7 +140,7 @@ diff -ru --strip-trailing-cr a/src/events.rs b/src/events.rs
          if !events.is_empty() {
              if let Some(mut func) = self.state.callbacks.input.take() {
                  for event in events {
-@@ -1397,6 +1405,11 @@
+@@ -1397,6 +1432,11 @@
          });
  
          self.state.callbacks.request_frame.set(Some(request_frame));
@@ -72,11 +152,158 @@ diff -ru --strip-trailing-cr a/src/events.rs b/src/events.rs
          self.update_ime_enabled(handle);
          unsafe { ValidateRect(Some(handle), None).ok().log_err() };
  
-Only in b/src: frame_demand.rs
-diff -ru --strip-trailing-cr a/src/gpui_windows.rs b/src/gpui_windows.rs
---- a/src/gpui_windows.rs	2006-07-23 21:21:28.000000000 -0400
-+++ b/src/gpui_windows.rs	2026-11-18 22:50:55.902962600 -0500
-@@ -11,6 +11,7 @@
+diff -ruN --strip-trailing-cr a/src/frame_demand.rs b/src/frame_demand.rs
+--- a/src/frame_demand.rs	1969-12-31 19:00:00.000000000 -0500
++++ b/src/frame_demand.rs	2026-11-22 13:58:22.110528200 -0500
+@@ -0,0 +1,144 @@
++//! Tailpane patch: frame requests on demand.
++//!
++//! Upstream invalidates every window on every vsync, so an idle window still
++//! wakes the vsync thread and the main thread at the display's refresh rate
++//! (120 times a second on a 120 Hz display) only to find nothing to draw.
++//!
++//! Here a window goes idle after a frame request in which GPUI neither drew,
++//! presented nor asked for another frame: the same rule the macOS backend uses
++//! to pause its display link. The vsync thread skips idle windows and, when
++//! all are idle, sleeps instead of waiting for vsync. GPUI's frame waker (see
++//! `PlatformWindow::frame_waker`) and `schedule_frame` end the idle state at
++//! once, so the first frame after a change is not delayed.
++//!
++//! As a safety net every window still gets a frame request every
++//! [`IDLE_FRAME_INTERVAL`], so a change that reached neither the waker nor a
++//! native `WM_PAINT` shows up after at most that long.
++
++use std::{
++    cell::Cell,
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicBool, Ordering},
++    },
++    thread::Thread,
++    time::Duration,
++};
++
++/// How often idle windows are offered a frame anyway, and how often the
++/// sleeping vsync thread checks for a lost device or a stop request.
++pub(crate) const IDLE_FRAME_INTERVAL: Duration = Duration::from_millis(250);
++
++/// The running `VSyncProvider` thread (one per process), to wake it from sleep.
++static VSYNC_THREAD: Mutex<Option<Thread>> = Mutex::new(None);
++
++/// Called by the vsync thread when it starts.
++pub(crate) fn register_vsync_thread() {
++    *VSYNC_THREAD.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current());
++}
++
++/// Ends the vsync thread's sleep, if it sleeps. A wake-up that arrives just
++/// before it goes to sleep is not lost (`unpark` semantics).
++pub(crate) fn wake_vsync_thread() {
++    if let Some(thread) = VSYNC_THREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
++        thread.unpark();
++    }
++}
++
++/// One window's demand for frames. Lives on the main thread; `idle` is read
++/// by the vsync thread.
++pub(crate) struct FrameDemand {
++    idle: Arc<AtomicBool>,
++    /// GPUI asked for a frame since the current frame request began.
++    woken: Cell<bool>,
++    /// GPUI drew or presented since the current frame request began.
++    drawn: Cell<bool>,
++}
++
++impl FrameDemand {
++    pub(crate) fn new() -> Self {
++        Self {
++            idle: Arc::new(AtomicBool::new(false)),
++            woken: Cell::new(false),
++            drawn: Cell::new(false),
++        }
++    }
++
++    /// The flag the vsync thread reads.
++    pub(crate) fn idle_flag(&self) -> Arc<AtomicBool> {
++        self.idle.clone()
++    }
++
++    /// The window needs a frame: request frames at every vsync again.
++    pub(crate) fn wake(&self) {
++        self.woken.set(true);
++        if self.idle.swap(false, Ordering::AcqRel) {
++            wake_vsync_thread();
++        }
++    }
++
++    pub(crate) fn begin_frame(&self) {
++        self.woken.set(false);
++        self.drawn.set(false);
++    }
++
++    pub(crate) fn record_draw(&self) {
++        self.drawn.set(true);
++    }
++
++    /// Ends a frame request. The window goes idle if nothing was drawn or
++    /// presented, nobody asked for another frame, and the platform itself has
++    /// no use for one (`platform_active`, e.g. a touchpad gesture in progress).
++    pub(crate) fn end_frame(&self, platform_active: bool) {
++        if !self.drawn.get() && !self.woken.get() && !platform_active {
++            self.idle.store(true, Ordering::Release);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn is_idle(d: &FrameDemand) -> bool {
++        d.idle.load(Ordering::Acquire)
++    }
++
++    #[test]
++    fn goes_idle_only_after_a_frame_without_draw_or_demand() {
++        let d = FrameDemand::new();
++        assert!(!is_idle(&d));
++
++        d.begin_frame();
++        d.record_draw();
++        d.end_frame(false);
++        assert!(!is_idle(&d), "a frame that drew keeps frames coming");
++
++        d.begin_frame();
++        d.wake();
++        d.end_frame(false);
++        assert!(!is_idle(&d), "a frame during which GPUI asked again keeps frames coming");
++
++        d.begin_frame();
++        d.end_frame(true);
++        assert!(!is_idle(&d), "a gesture in progress keeps frames coming");
++
++        d.begin_frame();
++        d.end_frame(false);
++        assert!(is_idle(&d));
++    }
++
++    #[test]
++    fn wake_ends_idle() {
++        let d = FrameDemand::new();
++        d.begin_frame();
++        d.end_frame(false);
++        assert!(is_idle(&d));
++        d.wake();
++        assert!(!is_idle(&d));
++        // A wake between frame requests counts for the next one only until it begins.
++        d.begin_frame();
++        d.end_frame(false);
++        assert!(is_idle(&d));
++    }
++}
+diff -ruN --strip-trailing-cr a/src/gpui_windows.rs b/src/gpui_windows.rs
+--- a/src/gpui_windows.rs	2026-11-22 13:58:22.005142900 -0500
++++ b/src/gpui_windows.rs	2026-11-22 13:58:22.114528200 -0500
+@@ -11,10 +11,12 @@
  mod dispatcher;
  mod display;
  mod events;
@@ -84,9 +311,22 @@ diff -ru --strip-trailing-cr a/src/gpui_windows.rs b/src/gpui_windows.rs
  mod keyboard;
  mod platform;
  mod system_notifications;
-diff -ru --strip-trailing-cr a/src/platform.rs b/src/platform.rs
---- a/src/platform.rs	2006-07-23 21:21:28.000000000 -0400
-+++ b/src/platform.rs	2026-11-18 22:50:55.906373200 -0500
+ mod system_settings;
++mod ui_scale;
+ mod util;
+ mod vsync;
+ mod window;
+@@ -39,5 +41,7 @@
+ pub(crate) use wrapper::*;
+ 
+ pub use platform::WindowsPlatform;
++pub use ui_scale::{UI_SCALE_RANGE, set_ui_scale, ui_scale};
++pub(crate) use ui_scale::{register_window, scale_for_dpi};
+ 
+ pub(crate) use windows::Win32::Foundation::HWND;
+diff -ruN --strip-trailing-cr a/src/platform.rs b/src/platform.rs
+--- a/src/platform.rs	2026-11-22 13:58:22.027176800 -0500
++++ b/src/platform.rs	2026-11-22 13:58:22.115528200 -0500
 @@ -42,6 +42,8 @@
  struct TrackedWindow {
      handle: SafeHwnd,
@@ -167,9 +407,94 @@ diff -ru --strip-trailing-cr a/src/platform.rs b/src/platform.rs
          }
          unsafe {
              if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
-diff -ru --strip-trailing-cr a/src/window.rs b/src/window.rs
---- a/src/window.rs	2006-07-23 21:21:28.000000000 -0400
-+++ b/src/window.rs	2026-11-18 22:50:55.904107000 -0500
+diff -ruN --strip-trailing-cr a/src/ui_scale.rs b/src/ui_scale.rs
+--- a/src/ui_scale.rs	1969-12-31 19:00:00.000000000 -0500
++++ b/src/ui_scale.rs	2026-11-22 13:58:22.105521500 -0500
+@@ -0,0 +1,81 @@
++//! Tailpane patch: an app-wide interface scale on top of each display's DPI
++//! scaling, like Windows' Settings > Display > Scale but for this app only.
++//!
++//! Every place that turns a DPI into GPUI's scale factor (windows, displays,
++//! DPI changes) multiplies by [`ui_scale`], so logical pixels stay consistent
++//! between windows and displays. [`set_ui_scale`] stores a new factor and
++//! asks every window to apply it from the message loop (posted, because the
++//! caller is usually inside a GPUI update and the resize callback re-enters
++//! GPUI).
++
++use std::cell::RefCell;
++use std::rc::Weak;
++use std::sync::atomic::{AtomicU32, Ordering};
++
++use gpui_util::ResultExt;
++use windows::Win32::{
++    Foundation::{LPARAM, WPARAM},
++    UI::WindowsAndMessaging::{PostMessageW, USER_DEFAULT_SCREEN_DPI},
++};
++
++use crate::{HWND, WM_GPUI_UI_SCALE_CHANGED, WindowsWindowInner};
++
++/// The lowest and highest accepted factors.
++pub const UI_SCALE_RANGE: (f32, f32) = (0.5, 3.0);
++
++static SCALE_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
++
++thread_local! {
++    /// The windows created on this (the UI) thread, to tell them about a new scale.
++    static WINDOWS: RefCell<Vec<(isize, Weak<WindowsWindowInner>)>> = const { RefCell::new(Vec::new()) };
++}
++
++/// The interface scale (1.0 = the display's own scaling).
++pub fn ui_scale() -> f32 {
++    f32::from_bits(SCALE_BITS.load(Ordering::Relaxed))
++}
++
++/// Sets the interface scale (clamped to [`UI_SCALE_RANGE`]) and rescales the
++/// open windows; new windows use it from the start. Returns whether it changed.
++pub fn set_ui_scale(scale: f32) -> bool {
++    let scale = if scale.is_finite() { scale.clamp(UI_SCALE_RANGE.0, UI_SCALE_RANGE.1) } else { 1.0 };
++    if SCALE_BITS.swap(scale.to_bits(), Ordering::Relaxed) == scale.to_bits() {
++        return false;
++    }
++    WINDOWS.with_borrow_mut(|windows| {
++        windows.retain(|(_, w)| w.strong_count() > 0);
++        for (hwnd, _) in windows.iter() {
++            unsafe { PostMessageW(Some(HWND(*hwnd as _)), WM_GPUI_UI_SCALE_CHANGED, WPARAM(0), LPARAM(0)) }.log_err();
++        }
++    });
++    true
++}
++
++/// GPUI's scale factor for a DPI.
++pub(crate) fn scale_for_dpi(dpi: f32) -> f32 {
++    dpi / USER_DEFAULT_SCREEN_DPI as f32 * ui_scale()
++}
++
++pub(crate) fn register_window(hwnd: HWND, window: Weak<WindowsWindowInner>) {
++    WINDOWS.with_borrow_mut(|windows| {
++        windows.retain(|(_, w)| w.strong_count() > 0);
++        windows.push((hwnd.0 as isize, window));
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn scale_is_clamped_and_multiplies_the_dpi_scale() {
++        assert!(set_ui_scale(1.25));
++        assert!(!set_ui_scale(1.25));
++        assert_eq!(scale_for_dpi(144.0), 1.875);
++        set_ui_scale(10.0);
++        assert_eq!(ui_scale(), UI_SCALE_RANGE.1);
++        set_ui_scale(f32::NAN);
++        assert_eq!(ui_scale(), 1.0);
++        assert_eq!(scale_for_dpi(96.0), 1.0);
++    }
++}
+diff -ruN --strip-trailing-cr a/src/window.rs b/src/window.rs
+--- a/src/window.rs	2026-11-22 13:58:22.054522800 -0500
++++ b/src/window.rs	2026-11-22 13:58:22.116527500 -0500
 @@ -55,6 +55,8 @@
  
      pub callbacks: Callbacks,
@@ -179,7 +504,20 @@ diff -ru --strip-trailing-cr a/src/window.rs b/src/window.rs
      pub input_handler: Cell<Option<PlatformInputHandler>>,
      pub ime_enabled: Cell<bool>,
      pub pending_surrogate: Cell<Option<u16>>,
-@@ -171,6 +173,7 @@
+@@ -125,10 +127,8 @@
+         invalidate_devices: Arc<AtomicBool>,
+         draw_coordinator: Rc<DrawCoordinator>,
+     ) -> Result<Self> {
+-        let scale_factor = {
+-            let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
+-            monitor_dpi / USER_DEFAULT_SCREEN_DPI as f32
+-        };
++        // Tailpane patch: times the app's interface scale (see `ui_scale`).
++        let scale_factor = scale_for_dpi(unsafe { GetDpiForWindow(hwnd) } as f32);
+         let origin = logical_point(window_params.x as f32, window_params.y as f32, scale_factor);
+         let logical_size = {
+             let physical_size = size(
+@@ -171,6 +171,7 @@
              min_size,
              callbacks,
              frame_signal: Arc::new(PlatformFrameSignal::new()),
@@ -187,7 +525,7 @@ diff -ru --strip-trailing-cr a/src/window.rs b/src/window.rs
              input_handler: Cell::new(input_handler),
              ime_enabled: Cell::new(true),
              pending_surrogate: Cell::new(pending_surrogate),
-@@ -1036,6 +1039,7 @@
+@@ -1036,6 +1037,7 @@
      }
  
      fn draw(&self, scene: &Scene) {
@@ -195,7 +533,7 @@ diff -ru --strip-trailing-cr a/src/window.rs b/src/window.rs
          self.state
              .renderer
              .borrow_mut()
-@@ -1043,6 +1047,21 @@
+@@ -1043,6 +1045,21 @@
              .log_err();
      }
  
@@ -217,3 +555,11 @@ diff -ru --strip-trailing-cr a/src/window.rs b/src/window.rs
      #[cfg(feature = "test-support")]
      fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
          self.state
+@@ -1454,6 +1471,7 @@
+         return match WindowsWindowInner::new(window_creation_context, hwnd, window_params) {
+             Ok(window_state) => {
+                 let weak = Box::new(Rc::downgrade(&window_state));
++                register_window(hwnd, Rc::downgrade(&window_state));
+                 unsafe { set_window_long(hwnd, GWLP_USERDATA, Box::into_raw(weak) as isize) };
+                 window_creation_context.inner = Some(Ok(window_state));
+                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }

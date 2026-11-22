@@ -219,8 +219,10 @@ fn row(label: &'static str, help: Option<&'static str>, control: impl IntoElemen
         .items_center()
         .border_b_1()
         .border_color(theme.border)
-        .child(v_flex().flex_1().gap_0p5().child(div().text_sm().child(label)).when_some(help, |d, h| d.child(div().text_xs().text_color(theme.muted_foreground).child(h))))
-        .child(div().flex_none().child(control))
+        .child(v_flex().flex_1().min_w(px(200.)).gap_0p5().child(div().text_sm().child(label)).when_some(help, |d, h| d.child(div().text_xs().text_color(theme.muted_foreground).child(h))))
+        // Shrinks when space is short (a narrow window or a large interface
+        // scale), so rows of choices wrap instead of running off the edge.
+        .child(div().flex_shrink(1.).min_w_0().child(control))
 }
 
 fn chips<T: Clone + PartialEq + 'static>(id: &'static str, options: Vec<(T, SharedString)>, current: &T, set: fn(&mut Settings, T)) -> impl IntoElement {
@@ -310,6 +312,12 @@ impl Render for SettingsView {
                 let theme_opts: Vec<(String, SharedString)> = themes.into_iter().map(|(k, l)| (k.to_string(), l)).collect();
                 v_flex()
                     .child(row("Theme", Some("Extra themes: put *.json files in the themes folder (see About)."), chips("theme", theme_opts, &s.theme, |s, v| s.theme = v), cx))
+                    .child(row(
+                        "Interface scale",
+                        Some("Size of everything in Tailpane, log text included, on top of Windows' display scaling."),
+                        chips("uiscale", [80u16, 90, 100, 110, 125, 150, 175, 200].into_iter().map(|p| (p, format!("{p} %").into())).collect(), &s.ui_scale_percent, |s, v| s.ui_scale_percent = v),
+                        cx,
+                    ))
                     .child(row("Tab position", Some("Top tab strip, or a vertical list on the left (Ctrl+Shift+B)."), chips("tabpos", vec![(TabPosition::Top, "Top".into()), (TabPosition::Left, "Left (vertical)".into())], &s.tab_position, |s, v| s.tab_position = v), cx))
                     .child(row("Log font", Some(if mono_used.as_ref() == s.font_family { "Monospace font family." } else { "Not installed; using a fallback." }), div().w(px(240.)).child(Input::new(&self.font).small()), cx))
                     .child(row("Font size", None, div().w(px(90.)).child(Input::new(&self.font_size).small()), cx))

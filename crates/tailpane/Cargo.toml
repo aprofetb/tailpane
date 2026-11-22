@@ -10,6 +10,8 @@ tail-core = { path = "../tail-core" }
 tail-app = { path = "../tail-app" }
 tail-ssh = { path = "../tail-ssh" }
 gpui-kit = "=0.9.1"
+# GPUI's Windows backend (vendored and patched, see vendor/README.md): the interface scale.
+gpui-pre-windows = "=0.3.12"
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true

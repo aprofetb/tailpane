@@ -7276,6 +7276,7 @@ dependencies = [
  "embed-resource",
  "flume 0.11.1",
  "gpui-kit",
+ "gpui-pre-windows",
  "parking_lot",
  "raw-window-handle",
  "regex",

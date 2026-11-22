@@ -102,6 +102,18 @@ fn parse_args() -> Args {
     out
 }
 
+/// 1400 × 880, or less to fit the screen (at a large interface scale).
+fn default_window_size(cx: &App) -> Size<Pixels> {
+    let want = size(px(1400.), px(880.));
+    match cx.primary_display() {
+        Some(d) => {
+            let area = d.visible_bounds().size;
+            size(want.width.min(area.width * 0.9), want.height.min(area.height * 0.9))
+        }
+        None => want,
+    }
+}
+
 /// `[max:]x,y,w,h` (logical pixels) as window bounds.
 pub fn parse_bounds(s: &str) -> Option<WindowBounds> {
     let (max, rest) = match s.strip_prefix("max:") {
@@ -160,6 +172,8 @@ fn main() {
     application.run(move |cx: &mut App| {
         trace("app run");
         cx.set_app_identity("Tailpane.LogViewer", "Tailpane");
+        // Before the first window (the workspace picker too).
+        winutil::set_ui_scale(Settings::load().ui_scale_percent);
         gpui_kit::init(cx);
         theme::init(cx);
         actions::apply(cx);
@@ -207,7 +221,7 @@ pub fn start_workspace(name: &str, paths: Vec<PathBuf>, at: Option<WindowBounds>
 
     let title = if name == workspaces::DEFAULT { "Tailpane".to_string() } else { format!("Tailpane — {name}") };
     let opts = WindowOptions {
-        window_bounds: Some(at.unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, size(px(1400.), px(880.)), cx)))),
+        window_bounds: Some(at.unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, default_window_size(cx), cx)))),
         window_min_size: Some(size(px(640.), px(400.))),
         ..TitleBar::window_options()
     };

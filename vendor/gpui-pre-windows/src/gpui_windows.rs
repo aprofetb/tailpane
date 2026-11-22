@@ -16,6 +16,7 @@ mod keyboard;
 mod platform;
 mod system_notifications;
 mod system_settings;
+mod ui_scale;
 mod util;
 mod vsync;
 mod window;
@@ -40,5 +41,7 @@ pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
 pub use platform::WindowsPlatform;
+pub use ui_scale::{UI_SCALE_RANGE, set_ui_scale, ui_scale};
+pub(crate) use ui_scale::{register_window, scale_for_dpi};
 
 pub(crate) use windows::Win32::Foundation::HWND;

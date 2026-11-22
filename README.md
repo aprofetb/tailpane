@@ -32,6 +32,8 @@ A fast log tail viewer for Windows 11.
 - Light, Dark and Dim (soft dark) themes, follow-system, and extra themes as JSON files. Pick one
   from the theme button in the title bar.
 - Theme editor (Settings › Themes): start from any theme, change colours with a live preview, save.
+- Interface scale (Settings › Appearance, 80 % to 200 %): makes everything in Tailpane larger or
+  smaller, buttons, tabs, menus and log text alike, on top of Windows' display scaling. Applies at once.
 - Import/Export (Settings › Import / Export): one `.tailpane` file with settings, hosts, workspaces,
   host keys and themes; SSH passwords optionally included, encrypted with an export password.
 - Find, include/exclude filter, highlight rules, go to line, clear view.
@@ -231,7 +233,7 @@ Leaving the screen without saving restores the selected theme.
 
 ## Settings
 
-Appearance: theme, tab position, log font, size, line height, line numbers, wrap, tab width, tab list
+Appearance: theme, interface scale, tab position, log font, size, line height, line numbers, wrap, tab width, tab list
 width, status bar. Reading: file check interval, background-tab check interval, screen update interval,
 busy-log threshold, default encoding (per tab: right-click › Encoding), whole file or last N MB,
 longest line shown, strip ANSI colour codes, stream buffer size. Behaviour: follow on open, keep the
