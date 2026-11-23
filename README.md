@@ -41,6 +41,10 @@ A fast log tail viewer for Windows 11.
 - Import/Export (Settings › Import / Export): one `.tailpane` file with settings, hosts, workspaces,
   host keys and themes; SSH passwords optionally included, encrypted with an export password.
 - Find, include/exclude filter, highlight rules, go to line, clear view.
+- Tab colours: right-click a tab or a pane header › Colour to give a log a slim coloured bar beside
+  its title (in the tab strip or list, the pane header, floating copies and PiP windows), e.g. blue
+  for every API log and magenta for the workers. The six colours are the theme's accent colours, so
+  they follow light, dark and custom themes. Saved with the tab.
 - "All panes" button in the Find and Filter bars: every visible pane and floating copy gets the same
   text and options; next / previous / close act on all of them. Each pane steps to its own next hit.
   A tab shown later picks the search up when it comes into view; hidden tabs do no work. PiP windows

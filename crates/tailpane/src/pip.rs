@@ -27,6 +27,8 @@ pub struct PipView {
     /// Tab title, pushed by the app (the PiP never reads the app while
     /// drawing: its first frame is drawn while the app is mid-update).
     pub title: SharedString,
+    /// Tab colour, pushed by the app like the title.
+    pub color: Option<String>,
     app: WeakEntity<TailApp>,
     main: AnyWindowHandle,
     pub view: Entity<LogView>,
@@ -141,6 +143,7 @@ impl PipView {
             id: pp.id,
             session: pp.session,
             title,
+            color: None,
             app,
             main,
             view,
@@ -308,6 +311,7 @@ impl Render for PipView {
                     .gap_1p5()
                     .items_center()
                     .window_control_area(WindowControlArea::Drag)
+                    .children(crate::theme::color_bar(self.color.as_deref(), cx))
                     .child(Icon::empty().path("icons/picture-in-picture-2.svg").xsmall().text_color(accent))
                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
                     .when_some(status, |d, st| d.child(div().flex_none().text_color(if st.is_problem() { theme.danger } else { theme.muted_foreground }).child(st.label()))),

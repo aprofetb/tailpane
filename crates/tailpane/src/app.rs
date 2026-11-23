@@ -1031,6 +1031,16 @@ impl TailApp {
         cx.notify();
     }
 
+    /// Sets or clears a tab's colour (the bar beside its title).
+    pub fn set_session_color(&mut self, id: &SessionId, color: Option<String>, cx: &mut Context<Self>) {
+        if let Some(s) = self.ws.session_mut(id) {
+            s.color = color;
+        }
+        self.refresh_pip_titles(cx);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
     pub fn rename_session(&mut self, id: &SessionId, title: String, cx: &mut Context<Self>) {
         if let Some(s) = self.ws.session_mut(id) {
             s.title = (!title.trim().is_empty()).then_some(title);
@@ -1401,6 +1411,11 @@ impl TailApp {
         let title: SharedString = self.session_title(&pp.session).into();
         match crate::pip::open(pp2, title, source, app, main, n, cx) {
             Ok((window, pip)) => {
+                let color = self.ws.session(&pp.session).and_then(|s| s.color.clone());
+                pip.update(cx, |v, cx| {
+                    v.color = color;
+                    cx.notify();
+                });
                 let view = pip.read(cx).view.clone();
                 self.pips.push(PipLive { id: pp.id, session: pp.session.clone(), window, pip, view });
                 self.engine.kick();
@@ -1410,13 +1425,16 @@ impl TailApp {
         }
     }
 
-    /// Tab titles changed (rename, host name): tell the PiP windows.
+    /// Tab titles or colours changed (rename, host name, colour): tell the
+    /// PiP windows.
     fn refresh_pip_titles(&self, cx: &mut Context<Self>) {
         for p in &self.pips {
             let t: SharedString = self.session_title(&p.session).into();
+            let color = self.ws.session(&p.session).and_then(|s| s.color.clone());
             p.pip.update(cx, |v, cx| {
-                if v.title != t {
+                if v.title != t || v.color != color {
                     v.title = t;
+                    v.color = color;
                     cx.notify();
                 }
             });
@@ -1499,6 +1517,7 @@ impl TailApp {
         let ctx_id = id.clone();
         let me = cx.entity().downgrade();
         let path_for_menu = matches!(s.spec, SourceSpec::File { .. } | SourceSpec::Rotating { .. }).then_some(());
+        let color_for_menu = s.color.clone();
 
         h_flex()
             .id(SharedString::from(format!("tab-{}", s.id)))
@@ -1519,6 +1538,7 @@ impl TailApp {
             .text_color(if active { theme.tab_active_foreground } else { theme.tab_foreground })
             .when(active, |d| d.bg(theme.tab_active).when(!vertical, |d| d.border_t_2().border_color(theme.primary)).when(vertical, |d| d.border_l_2().border_color(theme.primary)))
             .when(!active, |d| d.hover(|d| d.bg(theme.list_hover)))
+            .children(crate::theme::color_bar(s.color.as_deref(), cx))
             .child(
                 Self::kind_icon(&s.spec)
                     .xsmall()
@@ -1560,7 +1580,7 @@ impl TailApp {
                 this.schedule_save(cx);
                 cx.notify();
             }))
-            .context_menu(move |menu: PopupMenu, _, _| {
+            .context_menu(move |menu: PopupMenu, window, cx| {
                 let me = me.clone();
                 let mk = |label: &'static str, f: fn(&mut TailApp, &SessionId, &mut Window, &mut Context<TailApp>)| {
                     let me = me.clone();
@@ -1587,7 +1607,7 @@ impl TailApp {
                         this.show_session(id, w, cx);
                     }))
                     .separator();
-                m = session_menu_items(m, me.clone(), ctx_id.clone(), path_for_menu.is_some());
+                m = session_menu_items(m, me.clone(), ctx_id.clone(), path_for_menu.is_some(), color_for_menu.clone(), window, cx);
                 m.separator()
                     .item(mk("Close", |this, id, w, cx| this.close_session(id, w, cx)))
                     .item(mk("Close others", |this, id, w, cx| {
@@ -2056,6 +2076,7 @@ impl TailApp {
             .border_color(theme.border)
             .text_xs()
             .when(!expanded, |d| d.cursor_move())
+            .children(crate::theme::color_bar(s.color.as_deref(), cx))
             .child(Icon::empty().path("icons/app-window.svg").xsmall().text_color(theme.primary))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
             .when_some(status, |d, st| d.child(div().text_color(if st.is_problem() { theme.danger } else { theme.muted_foreground }).truncate().max_w(px(200.)).child(st.label())))
@@ -2193,6 +2214,7 @@ impl TailApp {
                 .border_b_1()
                 .border_color(theme.border)
                 .text_xs()
+                .when_some(s.and_then(|s| crate::theme::color_bar(s.color.as_deref(), cx)), |d, bar| d.child(bar))
                 .when_some(s, |d, s| d.child(Self::kind_icon(&s.spec).xsmall().text_color(theme.muted_foreground)))
                 .child(div().flex_1().min_w_0().truncate().text_color(if focused { theme.foreground } else { theme.muted_foreground }).font_weight(if focused { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(title))
                 .when_some(status.filter(|st| *st != Status::Live), |d, st| d.child(div().text_color(if st.is_problem() { theme.danger } else { theme.muted_foreground }).truncate().max_w(px(260.)).child(st.label())))
@@ -2225,7 +2247,8 @@ impl TailApp {
                     let me = cx.entity().downgrade();
                     let id = session.cloned();
                     let is_file = matches!(s.map(|s| &s.spec), Some(SourceSpec::File { .. } | SourceSpec::Rotating { .. }));
-                    move |menu: PopupMenu, _, _| pane_header_menu(menu, me.clone(), pane, id.clone(), is_file, multi)
+                    let color = s.and_then(|s| s.color.clone());
+                    move |menu: PopupMenu, window, cx| pane_header_menu(menu, me.clone(), pane, id.clone(), is_file, multi, color.clone(), window, cx)
                 })
         };
 
@@ -2457,7 +2480,7 @@ fn pane_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, pane: PaneId) -> Po
 /// Items for one tab's source, shared by the tab menu and the pane header
 /// menu: edit, rename, encoding, restart, info, floating copy, PiP, and for
 /// files copy path and reveal.
-fn session_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, id: SessionId, is_file: bool) -> PopupMenu {
+fn session_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, id: SessionId, is_file: bool, color: Option<String>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let mk = |label: &'static str, f: fn(&mut TailApp, &SessionId, &mut Window, &mut Context<TailApp>)| {
         let (me, id) = (me.clone(), id.clone());
         PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -2467,6 +2490,32 @@ fn session_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, id: SessionId, i
     let m = menu
         .item(mk("Edit…", |this, id, w, cx| crate::dialogs::edit_session(this, id.clone(), w, cx)))
         .item(mk("Rename…", |this, id, w, cx| crate::dialogs::rename_tab(this, id.clone(), w, cx)))
+        .submenu("Colour", window, cx, {
+            let (me, id) = (me.clone(), id.clone());
+            move |sub, _, _| {
+                let set = |c: Option<&'static str>| {
+                    let (me, id) = (me.clone(), id.clone());
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let _ = me.update(cx, |this, cx| this.set_session_color(&id, c.map(str::to_string), cx));
+                    }
+                };
+                let mut sub = sub.item(PopupMenuItem::new("None").checked(color.is_none()).on_click(set(None)));
+                for (key, label) in crate::theme::TAB_COLORS {
+                    sub = sub.item(
+                        PopupMenuItem::element(move |_, cx| {
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .children(crate::theme::tab_color(Some(key), cx).map(|c| div().flex_none().size(px(12.)).rounded(px(3.)).bg(c)))
+                                .child(label)
+                        })
+                        .checked(color.as_deref() == Some(key))
+                        .on_click(set(Some(key))),
+                    );
+                }
+                sub
+            }
+        })
         .item(mk("Encoding…", |this, id, w, cx| crate::dialogs::choose_encoding(this, id.clone(), w, cx)))
         .item(mk("Restart / reconnect", |this, id, w, cx| this.restart_session(id, w, cx)))
         .item(mk("Info…", |this, id, w, cx| crate::info::open(this, id.clone(), w, cx)))
@@ -2492,10 +2541,11 @@ fn session_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, id: SessionId, i
 /// Right-click menu of a pane header: the shown tab's items (as in the tab
 /// menu, without the tab strip ones), then what to open in this pane, split,
 /// close the pane, close the tab.
-fn pane_header_menu(menu: PopupMenu, me: WeakEntity<TailApp>, pane: PaneId, id: Option<SessionId>, is_file: bool, multi: bool) -> PopupMenu {
+#[allow(clippy::too_many_arguments)]
+fn pane_header_menu(menu: PopupMenu, me: WeakEntity<TailApp>, pane: PaneId, id: Option<SessionId>, is_file: bool, multi: bool, color: Option<String>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let mut m = menu;
     if let Some(id) = &id {
-        m = session_menu_items(m, me.clone(), id.clone(), is_file).separator();
+        m = session_menu_items(m, me.clone(), id.clone(), is_file, color, window, cx).separator();
     }
     m = pane_menu_items(m, me.clone(), pane).separator();
     let pane_item = |label: &'static str, f: fn(&mut TailApp, PaneId, &mut Window, &mut Context<TailApp>)| {

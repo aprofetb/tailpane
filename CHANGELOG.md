@@ -4,6 +4,12 @@
 
 New:
 
+- Tab colours: right-click a tab or a pane header › Colour (None, Blue, Cyan, Green, Yellow, Red,
+  Magenta) puts a slim coloured bar beside the log's title in the tab strip or list, the pane header,
+  floating copies and PiP windows, so related logs (e.g. all API logs) are easy to spot in a mixed
+  grid. The colours are the theme's six accent colours (Settings › Themes edits them), so they adapt
+  to light, dark and custom themes. Saved with the tab: it survives moves, renames, restarts,
+  workspace export/import and duplicating a workspace.
 - "All panes" button in the Find and Filter bars: every visible pane and floating copy gets the same
   text and options. With it on, Enter / F3 / Shift+F3 step every pane to its own next or previous
   hit, and closing the bar (or removing the filter) does so in all of them; switching the button off

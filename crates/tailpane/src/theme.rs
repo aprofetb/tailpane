@@ -180,6 +180,20 @@ pub fn slot_color(slot: Slot, cx: &App) -> Hsla {
     }
 }
 
+/// Tab colours: the theme's six accent colours, in menu order, with the
+/// names of their default hues.
+pub const TAB_COLORS: [(&str, &str); 6] = [("accent3", "Blue"), ("accent2", "Cyan"), ("accent4", "Green"), ("accent5", "Yellow"), ("accent6", "Red"), ("accent1", "Magenta")];
+
+/// The colour of a tab colour name (`None` = no colour).
+pub fn tab_color(name: Option<&str>, cx: &App) -> Option<Hsla> {
+    name.filter(|n| !n.is_empty()).map(|n| slot_color(crate::highlight::Slot::parse(n), cx))
+}
+
+/// The slim bar beside a title that shows a tab's colour.
+pub fn color_bar(name: Option<&str>, cx: &App) -> Option<Div> {
+    tab_color(name, cx).map(|c| div().flex_none().w(px(4.)).h(px(14.)).rounded(px(2.)).bg(c))
+}
+
 pub fn is_dark(cx: &App) -> bool {
     cx.theme().is_dark()
 }
