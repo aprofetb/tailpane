@@ -218,7 +218,7 @@ impl LayoutNode {
         *self = LayoutNode::Split { axis, children, sizes: vec![0.5, 0.5] };
     }
 
-    /// Removes a pane; its space goes to its neighbours. The last pane cannot
+    /// Removes a pane; its space goes to its neighbors. The last pane cannot
     /// be removed (it is emptied instead).
     pub fn remove_pane(&mut self, pane: PaneId) {
         if let LayoutNode::Pane { id, session } = self {
@@ -281,7 +281,7 @@ impl LayoutNode {
 
     /// Moves `session` to `zone` of `target`, as when a tab is dropped there.
     /// If the session is already in a pane:
-    /// * dropping on the centre of another pane swaps the two sessions;
+    /// * dropping on the center of another pane swaps the two sessions;
     /// * dropping on an edge moves it (its old pane is removed).
     pub fn move_session(&mut self, session: &SessionId, target: PaneId, zone: DropZone, new_id: PaneId) {
         let from = self.pane_of(session);
@@ -329,7 +329,7 @@ impl LayoutNode {
 
     /// Merges children `ix` and `ix + 1` of the split at `path`: one of them
     /// (`keep_first` = the first) takes the other's place and size; the
-    /// neighbours keep theirs. Returns false if there is no such split.
+    /// neighbors keep theirs. Returns false if there is no such split.
     pub fn merge_at(&mut self, path: &[usize], ix: usize, keep_first: bool) -> bool {
         let mut n = &mut *self;
         for &i in path {
@@ -703,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_gives_the_space_to_the_neighbour_only() {
+    fn merge_gives_the_space_to_the_neighbor_only() {
         let mut l = LayoutNode::pane(1, Some(s("a")));
         l.split_pane(1, DropZone::Right, 2, None);
         l.split_pane(2, DropZone::Right, 3, Some(s("c")));

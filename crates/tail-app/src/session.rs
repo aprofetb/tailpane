@@ -64,8 +64,8 @@ pub struct Session {
     /// Show the lines as they are in the log, ignoring "Shorten lines" rules.
     #[serde(default)]
     pub original_lines: bool,
-    /// Colour of the bar beside the title (`"accent1"`..`"accent6"`: the
-    /// theme's accent colours), so related logs can be told apart.
+    /// Color of the bar beside the title (`"accent1"`..`"accent6"`: the
+    /// theme's accent colors), so related logs can be told apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
 }
@@ -403,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_colour_is_saved_and_old_files_have_none() {
+    fn tab_color_is_saved_and_old_files_have_none() {
         crate::with_test_home(|_| {
             let mut w = Workspace::default();
             let a = w.add(Session::new(SourceSpec::Command { command_line: "api-1".into() }));
@@ -424,7 +424,7 @@ mod tests {
             let back = Workspace::load();
             assert_eq!(back.session(&a).unwrap().color, None);
             assert_eq!(back.session(&b).unwrap().color.as_deref(), Some("accent3"));
-            // No colour is not written; files without the field load with none.
+            // No color is not written; files without the field load with none.
             assert!(!serde_json::to_string(back.session(&a).unwrap()).unwrap().contains("color"));
             let old: Session = serde_json::from_str(r#"{"id":"a","spec":{"kind":"command","command_line":"x"}}"#).unwrap();
             assert_eq!(old.color, None);

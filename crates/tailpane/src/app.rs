@@ -178,7 +178,7 @@ pub struct TailApp {
     applied_efficiency: bool,
     /// Keyboard shortcut changes last applied to the keymap.
     applied_keys: std::collections::BTreeMap<String, Vec<String>>,
-    /// This workspace's accent colour (title bar tint and name).
+    /// This workspace's accent color (title bar tint and name).
     accent: Option<Hsla>,
     /// Handed over to another window (switch or rename): stop saving here.
     leaving: bool,
@@ -575,7 +575,7 @@ impl TailApp {
             let at_end = (in_grid && l.view.read(cx).at_end()) || extra.is_some_and(|v| v.iter().any(|v| v.read(cx).at_end()));
             // Until the first full index is done, everything counts as existing content.
             let loading = snap.indexing.is_some() || matches!(snap.status, Status::Opening);
-            let initialising = !l.ready || loading;
+            let initializing = !l.ready || loading;
             if !loading {
                 l.ready = true;
             }
@@ -583,7 +583,7 @@ impl TailApp {
                 l.epoch = snap.reset_epoch;
                 l.seen = if at_end { abs } else { 0 };
             }
-            if initialising || at_end {
+            if initializing || at_end {
                 l.seen = abs;
             }
             if in_grid {
@@ -724,9 +724,9 @@ impl TailApp {
     }
 
     /// Merges the two grid cells on both sides of divider `ix` of the split
-    /// at `path`: an empty pane gives its space to its neighbour; two panes
+    /// at `path`: an empty pane gives its space to its neighbor; two panes
     /// that both show a log ask which one to keep (the other tab stays open).
-    /// The centre of the nearest parallel divider within `SNAP` of `pos`
+    /// The center of the nearest parallel divider within `SNAP` of `pos`
     /// (window coordinates), ignoring the dragged one and the dividers that
     /// move with it (inside the two panes being resized).
     fn snap_target(&self, dragged: &[DividerDrag], pos: f32, row: bool) -> Option<f32> {
@@ -749,8 +749,8 @@ impl TailApp {
         best.map(|(_, c)| c)
     }
 
-    /// Puts divider `d`'s centre at `target` (window coordinate along the
-    /// split's axis), keeping both neighbours at least 5% (or half the pair).
+    /// Puts divider `d`'s center at `target` (window coordinate along the
+    /// split's axis), keeping both neighbors at least 5% (or half the pair).
     /// Returns whether the sizes changed.
     fn move_divider(&mut self, d: &DividerDrag, target: f32, row: bool) -> bool {
         let Some(b) = self.split_bounds.borrow().get(&d.path).copied() else { return false };
@@ -760,7 +760,7 @@ impl TailApp {
             return false;
         }
         let (origin, len) = if row { (b.origin.x, b.size.width) } else { (b.origin.y, b.size.height) };
-        // Panes get `fraction x (length - dividers)`; this divider's centre is
+        // Panes get `fraction x (length - dividers)`; this divider's center is
         // after panes 0..=ix and ix dividers, plus half its width.
         let avail = (f32::from(len) - (n - 1) as f32 * DIVIDER).max(1.0);
         let frac = ((target - f32::from(origin) - d.ix as f32 * DIVIDER - DIVIDER / 2.0) / avail).clamp(0.0, 1.0);
@@ -1031,7 +1031,7 @@ impl TailApp {
         cx.notify();
     }
 
-    /// Sets or clears a tab's colour (the bar beside its title).
+    /// Sets or clears a tab's color (the bar beside its title).
     pub fn set_session_color(&mut self, id: &SessionId, color: Option<String>, cx: &mut Context<Self>) {
         if let Some(s) = self.ws.session_mut(id) {
             s.color = crate::theme::tab_color_key(color.as_deref()).map(str::to_string);
@@ -1123,7 +1123,7 @@ impl TailApp {
 
 // ------------------------------------------------------------ workspaces
 
-/// `#rrggbb` as a colour.
+/// `#rrggbb` as a color.
 pub fn parse_hex(s: &str) -> Option<Hsla> {
     let v = u32::from_str_radix(s.trim().trim_start_matches('#'), 16).ok()?;
     Some(rgb(v).into())
@@ -1187,7 +1187,7 @@ impl TailApp {
     }
 
     /// Copies this workspace (tabs, grid, floating copies, PiP windows,
-    /// colour) and opens the copy here or in a new window.
+    /// color) and opens the copy here or in a new window.
     pub fn duplicate_workspace(&mut self, name: &str, here: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_extra_prefs(cx);
         self.save_now();
@@ -1421,7 +1421,7 @@ impl TailApp {
         }
     }
 
-    /// Tab titles or colours changed (rename, host name, colour): tell the
+    /// Tab titles or colors changed (rename, host name, color): tell the
     /// PiP windows.
     fn refresh_pip_titles(&self, cx: &mut Context<Self>) {
         for p in &self.pips {
@@ -1697,7 +1697,7 @@ impl TailApp {
         let accent = self.accent;
         // Long names are shortened so the title bar buttons keep their room.
         let label = if current.chars().count() > 24 { format!("{}…", current.chars().take(23).collect::<String>().trim_end()) } else { current.clone() };
-        let tip = format!("Workspace \"{current}\": switch, open another in a new window, new, duplicate, rename, colour");
+        let tip = format!("Workspace \"{current}\": switch, open another in a new window, new, duplicate, rename, color");
         h_flex()
             .id("ws-menu-wrap")
             .occlude()
@@ -1760,7 +1760,7 @@ impl TailApp {
                                 let _ = me5.update(cx, |this, cx| crate::dialogs::workspace_name(this, crate::dialogs::WorkspaceDialog::Rename, window, cx));
                             }));
                         }
-                        m.submenu("Colour", window, cx, move |sub, _, _| {
+                        m.submenu("Color", window, cx, move |sub, _, _| {
                             let mut sub = sub;
                             let me = me6.clone();
                             sub = sub.item(PopupMenuItem::new("None").on_click(move |_, _, cx| {
@@ -1799,7 +1799,7 @@ impl TailApp {
                 // Absolutely placed, so it adds nothing to the kit's title bar
                 // width: that box never shrinks below its content, and a long
                 // tab strip pushed the buttons and the window controls
-                // (minimise, maximise, close) out of the window. This way the
+                // (minimize, maximize, close) out of the window. This way the
                 // controls and buttons keep their room and the tabs scroll.
                 h_flex()
                     .absolute()
@@ -2023,7 +2023,7 @@ impl TailApp {
                             return;
                         }
                         let pos = if row { ev.event.position.x } else { ev.event.position.y };
-                        // The divider's centre follows the mouse, or snaps to a
+                        // The divider's center follows the mouse, or snaps to a
                         // parallel divider nearby (hold Alt to place freely).
                         let mut target = f32::from(pos);
                         if !ev.event.modifiers.alt
@@ -2486,7 +2486,7 @@ fn session_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, id: SessionId, i
     let m = menu
         .item(mk("Edit…", |this, id, w, cx| crate::dialogs::edit_session(this, id.clone(), w, cx)))
         .item(mk("Rename…", |this, id, w, cx| crate::dialogs::rename_tab(this, id.clone(), w, cx)))
-        .submenu("Colour", window, cx, {
+        .submenu("Color", window, cx, {
             let (me, id) = (me.clone(), id.clone());
             move |sub, _, _| {
                 let set = |c: Option<&'static str>| {

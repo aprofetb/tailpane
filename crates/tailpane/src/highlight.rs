@@ -4,7 +4,7 @@
 use tail_app::HighlightRule;
 use tail_core::{MatchOptions, Matcher};
 
-/// Palette slot a rule colours with; resolved to a theme colour at render time.
+/// Palette slot a rule colors with; resolved to a theme color at render time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     Error,

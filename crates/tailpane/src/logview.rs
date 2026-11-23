@@ -473,7 +473,7 @@ impl LogView {
         cx.notify();
     }
 
-    /// Scrolls so `line` is in view (centred) and stops following.
+    /// Scrolls so `line` is in view (centered) and stops following.
     pub fn reveal_line(&mut self, line: u64, cx: &mut Context<Self>) {
         let row = self.row_of_line(line);
         self.top = row.saturating_sub(self.visible_rows / 2);

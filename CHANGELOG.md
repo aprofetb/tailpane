@@ -4,10 +4,10 @@
 
 New:
 
-- Tab colours: right-click a tab or a pane header › Colour (None, Blue, Cyan, Green, Yellow, Red,
-  Magenta) puts a slim coloured bar beside the log's title in the tab strip or list, the pane header,
+- Tab colors: right-click a tab or a pane header › Color (None, Blue, Cyan, Green, Yellow, Red,
+  Magenta) puts a slim colored bar beside the log's title in the tab strip or list, the pane header,
   floating copies and PiP windows, so related logs (e.g. all API logs) are easy to spot in a mixed
-  grid. The colours are the theme's six accent colours (Settings › Themes edits them), so they adapt
+  grid. The colors are the theme's six accent colors (Settings › Themes edits them), so they adapt
   to light, dark and custom themes. Saved with the tab: it survives moves, renames, restarts,
   workspace export/import and duplicating a workspace.
 - "All panes" button in the Find and Filter bars: every visible pane and floating copy gets the same
@@ -50,7 +50,7 @@ Performance:
 - Efficiency mode while minimized: with the main window minimized and no picture-in-picture window
   open, Tailpane switches itself to Windows' Efficiency mode (low priority, power saving; the leaf in
   Task Manager) and back when the window is restored. Logs are still followed. On by default;
-  Settings › Behaviour › Efficiency mode while minimized turns it off.
+  Settings › Behavior › Efficiency mode while minimized turns it off.
 
 New:
 
@@ -103,7 +103,7 @@ New:
 Fixes:
 
 - With many tabs on top (or a narrow window), the tabs pushed the title bar buttons (grid, pin, tab
-  position, theme, settings) and even minimise, maximise and close out of the window. Those buttons
+  position, theme, settings) and even minimize, maximize and close out of the window. Those buttons
   now always keep their place; the tab strip takes the room left and scrolls (mouse wheel over the
   tabs), and "+" stays visible right after it. Long workspace names are shortened in the title bar
   (full name in the tooltip).
@@ -125,7 +125,7 @@ New:
   instead of toggling light/dark. Light/dark toggling is still available as a keyboard shortcut
   (Settings › Keyboard shortcuts).
 - Title bar: the Grid button is icon-only like the others, "Show tabs on top" has a matching icon,
-  and there is space between the app name and the workspace colour dot.
+  and there is space between the app name and the workspace color dot.
 
 Fixes:
 
@@ -150,16 +150,16 @@ Profiles and saved layouts are replaced by one idea: workspaces.
 - A workspace is a set of tabs and a grid (with floating copies and PiP windows), saved automatically.
   Each open workspace has its own window; several can run side by side.
 - Workspace menu in the title bar: switch to another workspace in this window (it opens in the same
-  place), open one in a new window, new, duplicate, rename, colour, manage.
-- Each workspace can have a colour; its window's title bar is tinted with it.
+  place), open one in a new window, new, duplicate, rename, color, manage.
+- Each workspace can have a color; its window's title bar is tinted with it.
 - Settings are shared by all workspaces.
 - The Layout menu is now Grid: arrangements only (2 columns, 2 x 2, ...).
-- Settings > Profiles is now Settings > Workspaces (switch here, open in a new window, colour,
+- Settings > Profiles is now Settings > Workspaces (switch here, open in a new window, color,
   duplicate, rename, delete, startup workspace).
-- Settings > Behaviour: "Restore tabs and grid on start" and "Open at startup" are gone (workspaces
+- Settings > Behavior: "Restore tabs and grid on start" and "Open at startup" are gone (workspaces
   always reopen as you left them).
 - Command line: `--workspace NAME` (`--profile` still works).
-- Import/Export: settings, workspaces (with colours), hosts, host keys, themes. Files from older
+- Import/Export: settings, workspaces (with colors), hosts, host keys, themes. Files from older
   versions still import; their saved layouts become workspaces.
 - Export stops with a message if a saved password cannot be read, instead of leaving it out.
 - The exe no longer needs the Visual C++ Redistributable (the C runtime is built in).
@@ -181,7 +181,7 @@ Profiles and saved layouts are replaced by one idea: workspaces.
 
 - Dragged grid dividers snap to any parallel divider within 8 px, so panes in different rows (or
   columns) line up exactly. Hold Alt while dragging to place a divider freely.
-- A dragged divider's centre now stays exactly under the mouse.
+- A dragged divider's center now stays exactly under the mouse.
 
 ## 0.4.2 (2026-11-16)
 
@@ -207,9 +207,9 @@ Profiles and saved layouts are replaced by one idea: workspaces.
 - Picture in picture: a tab in a small borderless window that stays on top of other apps, without a
   taskbar button (pane header button, tab menu, Ctrl+Shift+P, or from a floating copy). Its own
   filter (the bar folds into a chip), opacity, and a border flash on new lines (any line, or only lines
-  it shows); "show in Tailpane" and close buttons. Defaults in Settings › Behaviour.
+  it shows); "show in Tailpane" and close buttons. Defaults in Settings › Behavior.
 - Floating copies and PiP windows are restored with their position, size and view settings.
-- Keep the main window on top of other apps: title bar pin, Ctrl+Shift+A, Settings › Behaviour.
+- Keep the main window on top of other apps: title bar pin, Ctrl+Shift+A, Settings › Behavior.
 - Merge two panes: middle-click or Ctrl+click the divider between them. An empty pane gives its space
   to the other side; if both show a log, a dialog asks which one stays (the other tab stays open).
 - Closing the main window now quits Tailpane (PiP windows included).
@@ -261,11 +261,11 @@ Fixes from two code reviews.
 ## 0.2.2 (2026-11-15)
 
 - New theme: Dim (soft dark), lower contrast than Dark.
-- Fix: switching back to Light/Dark after another theme kept that theme's colours (the built-in
+- Fix: switching back to Light/Dark after another theme kept that theme's colors (the built-in
   themes were dropped whenever the themes folder was reloaded).
 - Fix: a tab's new-line count now clears as soon as it is shown or scrolled to the end, even when
   no new lines arrive.
-- The pane filter button is labelled "Filter".
+- The pane filter button is labeled "Filter".
 - Instances that use a different settings folder (TAILPANE_HOME) no longer share profile locks.
 
 ## 0.2.1 (2026-11-15)

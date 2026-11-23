@@ -1,5 +1,5 @@
 //! Settings › Workspaces: list, switch, open, create, duplicate, rename,
-//! delete, colour, and the startup workspace.
+//! delete, color, and the startup workspace.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -61,7 +61,7 @@ impl WorkspacesView {
         v
     }
 
-    /// Re-reads the list, colours and app state (after a change).
+    /// Re-reads the list, colors and app state (after a change).
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.names = workspaces::list();
         self.state = AppState::load();
@@ -217,10 +217,10 @@ impl Render for WorkspacesView {
             let editing = matches!(&self.edit, Edit::Rename(n) if n == name);
             let confirming = matches!(&self.edit, Edit::ConfirmDelete(n) if n == name);
             let (n1, n2, n3, n4, n5, n6) = (name.clone(), name.clone(), name.clone(), name.clone(), name.clone(), name.clone());
-            let colour_menu = {
+            let color_menu = {
                 let weak = weak.clone();
                 let n = name.clone();
-                Button::new(("colour", i)).xsmall().ghost().icon(IconName::Palette).tooltip("Colour of this workspace's window").dropdown_menu(move |menu, _, _| {
+                Button::new(("color", i)).xsmall().ghost().icon(IconName::Palette).tooltip("Color of this workspace's window").dropdown_menu(move |menu, _, _| {
                     let mut m = menu;
                     let (w0, n0) = (weak.clone(), n.clone());
                     m = m.item(PopupMenuItem::new("None").on_click(move |_, _, cx| {
@@ -269,8 +269,8 @@ impl Render for WorkspacesView {
                 .when(!editing && !confirming, |d| {
                     d.when(!this_window && !running, |d| d.child(Button::new(("here", i)).xsmall().outline().label("Switch here").tooltip("Show it in this window instead").on_click(cx.listener(move |this, _, w, cx| this.switch_here(&n6, w, cx)))))
                         .when(!this_window, |d| d.child(Button::new(("open", i)).xsmall().outline().label(if running { "Bring to front" } else { "Open in new window" }).on_click(cx.listener(move |this, _, w, cx| this.open_window(&n1, w, cx)))))
-                        .child(colour_menu)
-                        .child(Button::new(("dup", i)).xsmall().ghost().icon(IconName::Copy).tooltip("Duplicate (tabs, grid, colour)").on_click(cx.listener(move |this, _, _, cx| this.duplicate(&n2, cx))))
+                        .child(color_menu)
+                        .child(Button::new(("dup", i)).xsmall().ghost().icon(IconName::Copy).tooltip("Duplicate (tabs, grid, color)").on_click(cx.listener(move |this, _, _, cx| this.duplicate(&n2, cx))))
                         .when(!is_default, |d| {
                             d.child(Button::new(("ren", i)).xsmall().ghost().label("Rename").on_click(cx.listener(move |this, _, w, cx| {
                                 if instance::is_running(&n3) && n3 != tail_app::paths::workspace() {

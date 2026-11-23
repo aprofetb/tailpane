@@ -1,4 +1,4 @@
-//! Theme editor: start from any theme, change colours with a live preview
+//! Theme editor: start from any theme, change colors with a live preview
 //! of the whole app, save as a theme file in the themes folder.
 
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ use crate::live::{UiConfig, update_settings};
 
 type Get = fn(&Theme) -> Hsla;
 
-/// Editable colours: (group, JSON key, label, current value).
+/// Editable colors: (group, JSON key, label, current value).
 const TOKENS: &[(&str, &str, &str, Get)] = &[
     ("Window", "background", "Background", |t| t.background),
     ("Window", "foreground", "Text", |t| t.foreground),
@@ -41,12 +41,12 @@ const TOKENS: &[(&str, &str, &str, Get)] = &[
     ("Controls", "input.border", "Input border", |t| t.input),
     ("Controls", "list.hover.background", "Hover", |t| t.list_hover),
     ("Controls", "scrollbar.thumb.background", "Scrollbar", |t| t.scrollbar_thumb),
-    ("Log colours", "base.red", "Error (red)", |t| t.red),
-    ("Log colours", "base.yellow", "Warning (yellow)", |t| t.yellow),
-    ("Log colours", "base.blue", "Info (blue)", |t| t.blue),
-    ("Log colours", "base.green", "Success (green)", |t| t.green),
-    ("Log colours", "base.cyan", "Accent 2 (cyan)", |t| t.cyan),
-    ("Log colours", "base.magenta", "Accent 1 (magenta)", |t| t.magenta),
+    ("Log colors", "base.red", "Error (red)", |t| t.red),
+    ("Log colors", "base.yellow", "Warning (yellow)", |t| t.yellow),
+    ("Log colors", "base.blue", "Info (blue)", |t| t.blue),
+    ("Log colors", "base.green", "Success (green)", |t| t.green),
+    ("Log colors", "base.cyan", "Accent 2 (cyan)", |t| t.cyan),
+    ("Log colors", "base.magenta", "Accent 1 (magenta)", |t| t.magenta),
 ];
 
 pub fn to_hex(c: Hsla) -> String {
@@ -111,7 +111,7 @@ impl ThemeEditor {
         e
     }
 
-    /// Starts editing from `base`: applies it and copies its colours.
+    /// Starts editing from `base`: applies it and copies its colors.
     fn load_base(&mut self, base: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(cfg) = ThemeRegistry::global(cx).themes().get(&SharedString::from(base.to_string())).cloned() else { return };
         Theme::update(cx, |t| t.apply_config(&cfg));
@@ -166,7 +166,7 @@ impl ThemeEditor {
             let cfg = Rc::new(cfg);
             Theme::update(cx, |t| t.apply_config(&cfg));
         }
-        self.message = Some(("Previewing — save to keep these colours".into(), false));
+        self.message = Some(("Previewing — save to keep these colors".into(), false));
         cx.notify();
     }
 
@@ -254,7 +254,7 @@ impl Render for ThemeEditor {
             base_row = base_row.child(Button::new(("tbase", i)).small().when(sel, |x| x.primary()).when(!sel, |x| x.outline()).label(b.replace("Tailpane ", "")).on_click(cx.listener(move |this, _, w, cx| this.load_base(&name, w, cx))));
         }
 
-        // Colour grid, grouped.
+        // Color grid, grouped.
         let mut groups: Vec<AnyElement> = Vec::new();
         let mut last = "";
         let mut grid = h_flex().flex_wrap().gap_2();
@@ -282,7 +282,7 @@ impl Render for ThemeEditor {
         }
         groups.push(grid.into_any_element());
 
-        // Sample of log colours on the current background.
+        // Sample of log colors on the current background.
         let sample = v_flex()
             .p_2()
             .rounded(px(6.))
@@ -299,7 +299,7 @@ impl Render for ThemeEditor {
         let editing_user = users.iter().find(|(n, _)| *n == self.base).cloned();
         v_flex()
             .gap_2()
-            .child(div().text_sm().text_color(theme.muted_foreground).child("Pick a theme to start from, change colours (the whole window previews them), then save under a name. Saved themes are JSON files in the themes folder and appear in Appearance › Theme."))
+            .child(div().text_sm().text_color(theme.muted_foreground).child("Pick a theme to start from, change colors (the whole window previews them), then save under a name. Saved themes are JSON files in the themes folder and appear in Appearance › Theme."))
             .child(v_flex().gap_1().child(div().text_xs().text_color(theme.muted_foreground).child("START FROM")).child(base_row))
             .children(groups)
             .child(div().pt_2().text_xs().text_color(theme.muted_foreground).child("SAMPLE"))

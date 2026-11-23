@@ -27,7 +27,7 @@ pub struct PipView {
     /// Tab title, pushed by the app (the PiP never reads the app while
     /// drawing: its first frame is drawn while the app is mid-update).
     pub title: SharedString,
-    /// Tab colour, pushed by the app like the title.
+    /// Tab color, pushed by the app like the title.
     pub color: Option<String>,
     app: WeakEntity<TailApp>,
     main: AnyWindowHandle,

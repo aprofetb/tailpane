@@ -13,7 +13,7 @@ pub const DEFAULT: &str = "Default";
 /// Longest workspace name.
 pub const MAX_NAME: usize = 40;
 
-/// Accent colours a workspace can use to tell its window apart.
+/// Accent colors a workspace can use to tell its window apart.
 pub const ACCENTS: &[(&str, &str)] = &[
     ("Red", "#e5484d"),
     ("Orange", "#f76b15"),
@@ -84,7 +84,7 @@ pub fn exists(name: &str) -> bool {
     name == DEFAULT || paths::workspace_dir(name).is_dir()
 }
 
-/// The workspace's accent colour (`#rrggbb`), if it has one.
+/// The workspace's accent color (`#rrggbb`), if it has one.
 pub fn accent(name: &str) -> Option<String> {
     read_info(&paths::workspace_dir(name)).and_then(|i| i.accent)
 }

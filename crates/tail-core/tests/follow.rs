@@ -1,4 +1,4 @@
-//! End-to-end behaviour of file following on the real file system.
+//! End-to-end behavior of file following on the real file system.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

@@ -20,7 +20,7 @@ A fast log tail viewer for Windows 11.
   of every app, to keep an eye on one log while you work elsewhere. Details below.
 - Keep the main window on top of other apps: title bar pin (Ctrl+Shift+A).
 - Workspaces: named sets of tabs and grids (e.g. Test and Prod), saved automatically, each in its own
-  window side by side, with an optional colour to tell the windows apart. Details below.
+  window side by side, with an optional color to tell the windows apart. Details below.
 - Remote logs over SSH: host profiles (password or key file, secrets in Windows Credential Manager),
   command snippets with `{placeholders}`, host-key check, automatic reconnect.
 - Local command tabs (output of any command, e.g. `kubectl logs -f`).
@@ -31,7 +31,7 @@ A fast log tail viewer for Windows 11.
   from the file's name.
 - Light, Dark and Dim (soft dark) themes, follow-system, and extra themes as JSON files. Pick one
   from the theme button in the title bar.
-- Theme editor (Settings › Themes): start from any theme, change colours with a live preview, save.
+- Theme editor (Settings › Themes): start from any theme, change colors with a live preview, save.
 - Interface scale (Settings › Appearance, 80 % to 200 %): makes everything in Tailpane larger or
   smaller, buttons, tabs, menus and log text alike, on top of Windows' display scaling. Applies at once.
   Also in the title bar's theme menu › Interface scale, and as "Larger interface" / "Smaller
@@ -41,9 +41,9 @@ A fast log tail viewer for Windows 11.
 - Import/Export (Settings › Import / Export): one `.tailpane` file with settings, hosts, workspaces,
   host keys and themes; SSH passwords optionally included, encrypted with an export password.
 - Find, include/exclude filter, highlight rules, go to line, clear view.
-- Tab colours: right-click a tab or a pane header › Colour to give a log a slim coloured bar beside
+- Tab colors: right-click a tab or a pane header › Color to give a log a slim colored bar beside
   its title (in the tab strip or list, the pane header, floating copies and PiP windows), e.g. blue
-  for every API log and magenta for the workers. The six colours are the theme's accent colours, so
+  for every API log and magenta for the workers. The six colors are the theme's accent colors, so
   they follow light, dark and custom themes. Saved with the tab.
 - "All panes" button in the Find and Filter bars: every visible pane and floating copy gets the same
   text and options; next / previous / close act on all of them. Each pane steps to its own next hit.
@@ -77,8 +77,8 @@ side by side. Settings, SSH hosts, trusted host keys and themes are shared by al
 
 - The workspace name in the title bar opens its menu: switch to another workspace in this window
   (it opens where this window is), open one in a new window (an open one comes to the front), new,
-  duplicate (tabs, grid, floating copies, PiP windows, colour), rename, colour, manage.
-- A colour tints the title bar of that workspace's window.
+  duplicate (tabs, grid, floating copies, PiP windows, color), rename, color, manage.
+- A color tints the title bar of that workspace's window.
 - The Grid menu arranges the panes (2 columns, 2 × 2…); the tabs stay. It can also rearrange the
   panes you already have, each keeping its tab: Tile evenly (a near-square grid of equal cells:
   4 panes → 2 × 2, 5 → 3 + 2), All in columns, All in rows, and Equal sizes (the arrangement stays,
@@ -89,7 +89,7 @@ side by side. Settings, SSH hosts, trusted host keys and themes are shared by al
   front) or create a new empty one. "+" menu › Open a workspace in a new window… does the same.
 - `tailpane.exe --workspace Prod [files…]` opens that workspace directly (creating it if needed); if it
   is already open, the files are handed to that window. `--profile` still works.
-- Settings › Workspaces lists all workspaces: switch here, open in a new window, colour, duplicate,
+- Settings › Workspaces lists all workspaces: switch here, open in a new window, color, duplicate,
   rename, delete, startup workspace. Workspaces open in another window cannot be deleted.
 
 Coming from 0.4 or older: profiles become workspaces (with their tabs, grid, floating copies and PiP
@@ -158,7 +158,7 @@ the filter bar into a small chip while the filter keeps working), ⚙ options, s
 Options per window:
 - Opacity (20–100%).
 - Flash: the border lights up briefly when new lines arrive, either for any new line or only for
-  lines the PiP shows (its filter matches). Defaults for new windows: Settings › Behaviour.
+  lines the PiP shows (its filter matches). Defaults for new windows: Settings › Behavior.
 
 Floating copies and PiP windows come back with their position, size and filter when Tailpane starts.
 Closing the main window closes them too; closing the tab closes its copies.
@@ -224,7 +224,7 @@ alone. The "Try it" box shows what a pasted line becomes. The log itself is neve
 - Find, Copy and Save lines use the shortened text (what the pane shows).
 - The filter still matches the whole original line, so you can filter by text a rule removed
   (e.g. a thread name).
-- Highlight colours apply to the shortened text: a highlight rule for removed text no longer colours.
+- Highlight colors apply to the shortened text: a highlight rule for removed text no longer colors.
 - Right-click a log › Show original lines (this pane) turns the rules off for that pane, floating
   copy or PiP window; it is saved with the tab. It can get a shortcut in Settings › Keyboard shortcuts.
 - With rules on, Find in a very large log is slower: every line searched is shortened first.
@@ -234,13 +234,13 @@ alone. The "Try it" box shows what a pasted line becomes. The log itself is neve
 Settings › Appearance › Theme: Follow system, Light, Dark, or any installed theme. Extra themes are
 `*.json` files in `%APPDATA%\Tailpane\themes`; they load immediately and reload when edited. The folder
 contains a `README.txt` with a complete example. The format is the gpui-component theme set
-(`{"name": ..., "themes": [{"name": ..., "mode": "dark", "colors": {...}}]}`); every colour is optional.
-Highlight-rule colours come from the theme palette (`base.red`, `base.yellow`, ...), so rules suit any theme.
+(`{"name": ..., "themes": [{"name": ..., "mode": "dark", "colors": {...}}]}`); every color is optional.
+Highlight-rule colors come from the theme palette (`base.red`, `base.yellow`, ...), so rules suit any theme.
 
 ## Import / Export
 
 Settings › Import / Export writes one `.tailpane` JSON file with any of: settings, SSH hosts and
-snippets, workspaces (with their colours), trusted host keys, user themes. Ticking "Include SSH passwords"
+snippets, workspaces (with their colors), trusted host keys, user themes. Ticking "Include SSH passwords"
 asks for an export password (8+ characters); the passwords and key passphrases are then encrypted with
 XChaCha20-Poly1305 using a key derived from that password with Argon2id (64 MiB, 3 passes). The rest of
 the file is not encrypted. There is no way to recover the export password.
@@ -253,8 +253,8 @@ anything is changed.
 
 ## Theme editor
 
-Settings › Themes: choose a theme to start from, click any colour (window, accent, tabs, controls,
-log-level colours) to change it; the whole window previews the result. Save writes a theme file to the
+Settings › Themes: choose a theme to start from, click any color (window, accent, tabs, controls,
+log-level colors) to change it; the whole window previews the result. Save writes a theme file to the
 themes folder and selects it. Saved themes can be edited again or deleted from the same screen.
 Leaving the screen without saving restores the selected theme.
 
@@ -274,8 +274,8 @@ Leaving the screen without saving restores the selected theme.
 Appearance: theme, interface scale, tab position, log font, size, line height, line numbers, wrap, tab width, tab list
 width, status bar. Reading: file check interval, background-tab check interval, screen update interval,
 busy-log threshold, default encoding (per tab: right-click › Encoding), whole file or last N MB,
-longest line shown, strip ANSI colour codes, stream buffer size. Behaviour: follow on open, keep the
-window on top, Efficiency mode while minimized (Windows' low-priority, power-saving mode, used while the main window is minimized and no picture-in-picture window is open; on by default), picture-in-picture defaults, recent files. Workspaces: see above. Highlighting: rules (text or regex, case, colour or `#rrggbb`,
+longest line shown, strip ANSI color codes, stream buffer size. Behavior: follow on open, keep the
+window on top, Efficiency mode while minimized (Windows' low-priority, power-saving mode, used while the main window is minimized and no picture-in-picture window is open; on by default), picture-in-picture defaults, recent files. Workspaces: see above. Highlighting: rules (text or regex, case, color or `#rrggbb`,
 whole line), and the Shorten lines rules. Remote: hosts and snippets.
 
 ## Files
@@ -287,7 +287,7 @@ Everything lives in `%APPDATA%\Tailpane` (override with the `TAILPANE_HOME` envi
 | `app.json` | Last used and startup workspace |
 | `settings.json` | Settings (shared by all workspaces) |
 | `workspaces\<name>\workspace.json` | Its tabs (with per-tab wrap and zoom), grid, floating copies and PiP windows |
-| `workspaces\<name>\info.json` | Its name and colour |
+| `workspaces\<name>\info.json` | Its name and color |
 | `hosts.json` | SSH host profiles and snippets (no secrets) |
 | `known_hosts` | Trusted SSH host keys |
 | `themes\*.json` | Extra themes |

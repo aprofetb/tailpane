@@ -153,7 +153,7 @@ impl Render for WorkspaceNameForm {
         let theme = cx.theme();
         let hint = match self.mode {
             WorkspaceDialog::New => "An empty workspace: its own tabs and grid, saved automatically.",
-            WorkspaceDialog::Duplicate => "A copy of this workspace's tabs, grid, floating copies, PiP windows and colour.",
+            WorkspaceDialog::Duplicate => "A copy of this workspace's tabs, grid, floating copies, PiP windows and color.",
             WorkspaceDialog::Rename => "This window reopens under the new name.",
         };
         v_flex()

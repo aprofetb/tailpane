@@ -20,8 +20,8 @@ const README: &str = r##"Tailpane themes
 Every *.json file in this folder is loaded as a theme and appears in
 Settings > Appearance > Theme. Files are reloaded when they change.
 
-Format (gpui-component theme set). Every colour is optional; missing
-colours fall back to the built-in palette. Colours are #RRGGBB, #RRGGBBAA,
+Format (gpui-component theme set). Every color is optional; missing
+colors fall back to the built-in palette. Colors are #RRGGBB, #RRGGBBAA,
 or Tailwind names like "neutral-200" or "red-500/40".
 
 {
@@ -50,12 +50,12 @@ or Tailwind names like "neutral-200" or "red-500/40".
   ]
 }
 
-Log colours used by highlight rules:
+Log colors used by highlight rules:
   error = base.red, warning = base.yellow, info = base.blue,
   success = base.green, muted = muted.foreground,
   accent1..6 = magenta, cyan, blue, green, yellow, red.
 
-The full list of colour keys is in the Tailpane README.
+The full list of color keys is in the Tailpane README.
 "##;
 
 /// Registers the built-in themes and starts watching the user themes folder.
@@ -129,7 +129,7 @@ pub fn apply(setting: &str, window: Option<&mut Window>, cx: &mut App) {
                     t.dark_theme = d;
                 }
             }
-            // Changing only the mode would keep colours left over from a
+            // Changing only the mode would keep colors left over from a
             // previously applied theme, so apply the whole theme each time.
             let mode = match setting {
                 "light" => ThemeMode::Light,
@@ -159,7 +159,7 @@ pub fn apply(setting: &str, window: Option<&mut Window>, cx: &mut App) {
     }
 }
 
-/// Theme colour for a highlight slot.
+/// Theme color for a highlight slot.
 pub fn slot_color(slot: Slot, cx: &App) -> Hsla {
     let t = cx.theme();
     match slot {
@@ -180,22 +180,22 @@ pub fn slot_color(slot: Slot, cx: &App) -> Hsla {
     }
 }
 
-/// Tab colours: the theme's six accent colours, in menu order, with the
+/// Tab colors: the theme's six accent colors, in menu order, with the
 /// names of their default hues.
 pub const TAB_COLORS: [(&str, &str); 6] = [("accent3", "Blue"), ("accent2", "Cyan"), ("accent4", "Green"), ("accent5", "Yellow"), ("accent6", "Red"), ("accent1", "Magenta")];
 
-/// A tab colour name the Colour menu offers; anything else (empty, typed
-/// by hand in a file) counts as no colour.
+/// A tab color name the Color menu offers; anything else (empty, typed
+/// by hand in a file) counts as no color.
 pub fn tab_color_key(name: Option<&str>) -> Option<&'static str> {
     name.and_then(|n| TAB_COLORS.iter().find(|(k, _)| *k == n).map(|(k, _)| *k))
 }
 
-/// The colour of a tab colour name (`None` = no colour).
+/// The color of a tab color name (`None` = no color).
 pub fn tab_color(name: Option<&str>, cx: &App) -> Option<Hsla> {
     tab_color_key(name).map(|n| slot_color(crate::highlight::Slot::parse(n), cx))
 }
 
-/// The slim bar beside a title that shows a tab's colour.
+/// The slim bar beside a title that shows a tab's color.
 pub fn color_bar(name: Option<&str>, cx: &App) -> Option<Div> {
     tab_color(name, cx).map(|c| div().flex_none().w(px(4.)).h(px(14.)).rounded(px(2.)).bg(c))
 }

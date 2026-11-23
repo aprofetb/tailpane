@@ -12,7 +12,7 @@ use tail_app::{FlashOn, HighlightRule, InitialLoad, Settings, ShortenRule, TabPo
 use crate::app::TailApp;
 use crate::live::{UiConfig, update_settings};
 
-const SECTIONS: [&str; 10] = ["Appearance", "Themes", "Reading", "Behaviour", "Keyboard shortcuts", "Workspaces", "Highlighting", "Remote", "Import / Export", "About"];
+const SECTIONS: [&str; 10] = ["Appearance", "Themes", "Reading", "Behavior", "Keyboard shortcuts", "Workspaces", "Highlighting", "Remote", "Import / Export", "About"];
 const COLORS: [&str; 11] = ["error", "warning", "info", "success", "muted", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"];
 
 struct RuleInputs {
@@ -391,11 +391,11 @@ impl Render for SettingsView {
                         s.initial_load = if v { InitialLoad::WholeFile } else { InitialLoad::LastMegabytes(64) }
                     })).when(!whole, |d| d.child(div().w(px(80.)).child(Input::new(&self.initial_mb).small())).child("MB")), cx))
                     .child(row("Longest line shown (bytes)", Some("Longer lines are cut for display; search still sees 1 MB."), div().w(px(110.)).child(Input::new(&self.max_line).small()), cx))
-                    .child(row("Remove colour codes (ANSI)", None, check("ansi", s.strip_ansi, |s, v| s.strip_ansi = v), cx))
+                    .child(row("Remove color codes (ANSI)", None, check("ansi", s.strip_ansi, |s, v| s.strip_ansi = v), cx))
                     .child(row("Stream buffer per tab (MB)", Some("SSH and command output kept on disk; the oldest half is dropped when full."), div().w(px(110.)).child(Input::new(&self.stream_mb).small()), cx))
                     .into_any_element()
             }
-            "Behaviour" => {
+            "Behavior" => {
                 v_flex()
                     .child(row("Follow new lines when opening", Some("Scroll stays at the end until you scroll up."), check("follow", s.follow_on_open, |s, v| s.follow_on_open = v), cx))
                     .child(row("Recent files kept", None, div().w(px(90.)).child(Input::new(&self.recent_limit).small()), cx))
@@ -468,17 +468,17 @@ impl Render for SettingsView {
                                         let v = *v;
                                         update_settings(cx, |s| s.highlight_rules[i].case_sensitive = v)
                                     }))
-                                    .child(Checkbox::new(("rule-line", i)).label("Colour whole line").checked(r.whole_line).on_change(move |v: &bool, _, cx| {
+                                    .child(Checkbox::new(("rule-line", i)).label("Color whole line").checked(r.whole_line).on_change(move |v: &bool, _, cx| {
                                         let v = *v;
                                         update_settings(cx, |s| s.highlight_rules[i].whole_line = v)
                                     }))
-                                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!("Colours: {}", COLORS.join(", ")))),
+                                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!("Colors: {}", COLORS.join(", ")))),
                             ),
                     );
                 }
                 v_flex()
                     .gap_2()
-                    .child(div().text_sm().text_color(theme.muted_foreground).child("Rules are applied top to bottom; the first match colours the text. Colours come from the theme, so they suit light and dark."))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child("Rules are applied top to bottom; the first match colors the text. Colors come from the theme, so they suit light and dark."))
                     .children(rule_errors.iter().map(|e| div().text_sm().text_color(theme.danger).child(e.clone())))
                     .child(list)
                     .child(
@@ -497,7 +497,7 @@ impl Render for SettingsView {
                     .child(div().text_sm().text_color(theme.muted_foreground).child(
                         "Each rule replaces what its pattern (a regex) matches with the \"Show as\" text, where $1, $2… are the pattern's groups; \
                          write ${1} when a letter or digit follows. Rules run top to bottom; lines no pattern matches stay as they are. \
-                         Find, Copy and Save use the shortened text. Filters still match the whole line. Highlight colours apply to the shortened text. \
+                         Find, Copy and Save use the shortened text. Filters still match the whole line. Highlight colors apply to the shortened text. \
                          Right-click a log › Show original lines turns the rules off for that pane.",
                     ))
                     .children(shorten_errors.iter().map(|e| div().text_sm().text_color(theme.danger).child(e.clone())))

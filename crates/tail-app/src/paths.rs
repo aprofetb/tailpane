@@ -2,7 +2,7 @@
 //!
 //! Shared: settings, SSH hosts, known hosts, themes.
 //! Per workspace (`workspaces\<name>\`): its tabs and grid (`workspace.json`)
-//! and its name and accent colour (`info.json`).
+//! and its name and accent color (`info.json`).
 
 use std::path::PathBuf;
 use std::sync::RwLock;

@@ -27,7 +27,7 @@ impl Default for InitialLoad {
     }
 }
 
-/// Colours a line or the matched text when a pattern matches.
+/// Colors a line or the matched text when a pattern matches.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HighlightRule {
@@ -37,9 +37,9 @@ pub struct HighlightRule {
     pub regex: bool,
     pub case_sensitive: bool,
     /// Theme palette slot (`"error"`, `"warning"`, `"info"`, `"success"`,
-    /// `"muted"`, `"accent1"`..`"accent6"`) or a `#rrggbb` colour.
+    /// `"muted"`, `"accent1"`..`"accent6"`) or a `#rrggbb` color.
     pub color: String,
-    /// Colour the whole line instead of only the matched text.
+    /// Color the whole line instead of only the matched text.
     pub whole_line: bool,
 }
 
@@ -106,7 +106,7 @@ pub struct Settings {
     /// Streams keep at most this much output on disk.
     pub stream_buffer_mb: u64,
 
-    // Behaviour
+    // Behavior
     pub follow_on_open: bool,
     pub confirm_close_remote: bool,
     /// Keep the main window above other apps (title bar pin).

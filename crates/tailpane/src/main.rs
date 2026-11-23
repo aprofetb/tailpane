@@ -193,7 +193,7 @@ fn main() {
 }
 
 /// Claims workspace `name` for this process and opens its main window (at
-/// `at`, or centred). If another process got there first, hands the files
+/// `at`, or centered). If another process got there first, hands the files
 /// over and returns false.
 pub fn start_workspace(name: &str, paths: Vec<PathBuf>, at: Option<WindowBounds>, cx: &mut App) -> bool {
     let mut state = AppState::load();
