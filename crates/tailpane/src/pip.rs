@@ -49,7 +49,8 @@ pub struct PipView {
 
 /// Opens a PiP window. `stagger` offsets the default position for each
 /// window already open.
-pub fn open(pp: PipPane, title: SharedString, source: Arc<LogSource>, app: WeakEntity<TailApp>, main: AnyWindowHandle, stagger: f32, cx: &mut App) -> anyhow::Result<(AnyWindowHandle, Entity<PipView>)> {
+#[allow(clippy::too_many_arguments)]
+pub fn open(pp: PipPane, title: SharedString, color: Option<String>, source: Arc<LogSource>, app: WeakEntity<TailApp>, main: AnyWindowHandle, stagger: f32, cx: &mut App) -> anyhow::Result<(AnyWindowHandle, Entity<PipView>)> {
     let bounds = match pp.rect {
         Some(r) => Bounds::new(point(px(r.x), px(r.y)), size(px(r.w.max(220.)), px(r.h.max(110.)))),
         None => {
@@ -70,12 +71,13 @@ pub fn open(pp: PipPane, title: SharedString, source: Arc<LogSource>, app: WeakE
     };
     gpui_kit::open_window(opts, cx, move |window, cx| {
         window.set_window_title("Tailpane — picture in picture");
-        cx.new(|cx| PipView::new(pp, title, source, app, main, window, cx))
+        cx.new(|cx| PipView::new(pp, title, color, source, app, main, window, cx))
     })
 }
 
 impl PipView {
-    fn new(pp: PipPane, title: SharedString, source: Arc<LogSource>, app: WeakEntity<TailApp>, main: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    fn new(pp: PipPane, title: SharedString, color: Option<String>, source: Arc<LogSource>, app: WeakEntity<TailApp>, main: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let view = cx.new(|cx| LogView::new(pp.session.clone(), source, pp.view.follow, pp.view.wrap, pp.view.zoom, cx).with_original(pp.view.original_lines));
         if let Some(f) = &pp.view.filter {
             view.update(cx, |v, cx| {
@@ -143,7 +145,7 @@ impl PipView {
             id: pp.id,
             session: pp.session,
             title,
-            color: None,
+            color,
             app,
             main,
             view,

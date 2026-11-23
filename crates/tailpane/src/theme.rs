@@ -184,9 +184,15 @@ pub fn slot_color(slot: Slot, cx: &App) -> Hsla {
 /// names of their default hues.
 pub const TAB_COLORS: [(&str, &str); 6] = [("accent3", "Blue"), ("accent2", "Cyan"), ("accent4", "Green"), ("accent5", "Yellow"), ("accent6", "Red"), ("accent1", "Magenta")];
 
+/// A tab colour name the Colour menu offers; anything else (empty, typed
+/// by hand in a file) counts as no colour.
+pub fn tab_color_key(name: Option<&str>) -> Option<&'static str> {
+    name.and_then(|n| TAB_COLORS.iter().find(|(k, _)| *k == n).map(|(k, _)| *k))
+}
+
 /// The colour of a tab colour name (`None` = no colour).
 pub fn tab_color(name: Option<&str>, cx: &App) -> Option<Hsla> {
-    name.filter(|n| !n.is_empty()).map(|n| slot_color(crate::highlight::Slot::parse(n), cx))
+    tab_color_key(name).map(|n| slot_color(crate::highlight::Slot::parse(n), cx))
 }
 
 /// The slim bar beside a title that shows a tab's colour.

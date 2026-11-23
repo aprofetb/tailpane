@@ -1034,7 +1034,7 @@ impl TailApp {
     /// Sets or clears a tab's colour (the bar beside its title).
     pub fn set_session_color(&mut self, id: &SessionId, color: Option<String>, cx: &mut Context<Self>) {
         if let Some(s) = self.ws.session_mut(id) {
-            s.color = color;
+            s.color = crate::theme::tab_color_key(color.as_deref()).map(str::to_string);
         }
         self.refresh_pip_titles(cx);
         self.schedule_save(cx);
@@ -1409,13 +1409,9 @@ impl TailApp {
         let n = self.pips.len() as f32;
         let pp2 = pp.clone();
         let title: SharedString = self.session_title(&pp.session).into();
-        match crate::pip::open(pp2, title, source, app, main, n, cx) {
+        let color = self.ws.session(&pp.session).and_then(|s| s.color.clone());
+        match crate::pip::open(pp2, title, color, source, app, main, n, cx) {
             Ok((window, pip)) => {
-                let color = self.ws.session(&pp.session).and_then(|s| s.color.clone());
-                pip.update(cx, |v, cx| {
-                    v.color = color;
-                    cx.notify();
-                });
                 let view = pip.read(cx).view.clone();
                 self.pips.push(PipLive { id: pp.id, session: pp.session.clone(), window, pip, view });
                 self.engine.kick();
@@ -2499,7 +2495,9 @@ fn session_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, id: SessionId, i
                         let _ = me.update(cx, |this, cx| this.set_session_color(&id, c.map(str::to_string), cx));
                     }
                 };
-                let mut sub = sub.item(PopupMenuItem::new("None").checked(color.is_none()).on_click(set(None)));
+                // A value the menu does not offer (e.g. edited in a file) shows as None.
+                let current = crate::theme::tab_color_key(color.as_deref());
+                let mut sub = sub.item(PopupMenuItem::new("None").checked(current.is_none()).on_click(set(None)));
                 for (key, label) in crate::theme::TAB_COLORS {
                     sub = sub.item(
                         PopupMenuItem::element(move |_, cx| {
@@ -2509,7 +2507,7 @@ fn session_menu_items(menu: PopupMenu, me: WeakEntity<TailApp>, id: SessionId, i
                                 .children(crate::theme::tab_color(Some(key), cx).map(|c| div().flex_none().size(px(12.)).rounded(px(3.)).bg(c)))
                                 .child(label)
                         })
-                        .checked(color.as_deref() == Some(key))
+                        .checked(current == Some(key))
                         .on_click(set(Some(key))),
                     );
                 }
