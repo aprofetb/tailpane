@@ -335,7 +335,7 @@ scripts/cargo-retry.sh build --release -p tailpane          # target/release/tai
 scripts/cargo-retry.sh test -p tail-core -p tail-app -p tail-ssh -p tailpane
 ```
 
-`scripts/cargo-retry.sh` retries only a transient compiler error seen on this machine (see
+`scripts/cargo-retry.sh` retries only a transient compiler error seen on one development machine (see
 `docs/spike-results.md`); plain `cargo` works the same otherwise.
 
 | Crate | Purpose |
