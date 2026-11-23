@@ -215,6 +215,7 @@ pub fn start_workspace(name: &str, paths: Vec<PathBuf>, at: Option<WindowBounds>
     let theme_setting = settings.theme.clone();
     let cfg = UiConfig::new(settings, cx);
     cx.set_global(cfg);
+    cx.set_global(live::SharedSearch::default());
     // The user's shortcuts (settings are loaded only now).
     actions::apply(cx);
     theme::apply(&theme_setting, None, cx);

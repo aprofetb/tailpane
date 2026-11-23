@@ -4,6 +4,12 @@
 
 New:
 
+- "All panes" button in the Find and Filter bars: every visible pane and floating copy gets the same
+  text and options. With it on, Enter / F3 / Shift+F3 step every pane to its own next or previous
+  hit, and closing the bar (or removing the filter) does so in all of them; switching the button off
+  leaves each pane with what it has. A tab shown later picks the search up when it comes into view;
+  hidden tabs do no work. PiP windows keep their own find and filter. Commands "Find in all panes"
+  and "Filter all panes" open the bar with the button on (no keys by default).
 - Shorten lines (Settings › Highlighting): rules that show a shorter text for the lines a pattern
   matches. Each rule is a regex and a "Show as" text with `$1`, `$2`… for the pattern's groups, e.g.
   to drop the thread name and the package prefix of a Java log line. Display only: the log is not
@@ -21,6 +27,8 @@ New:
 
 Fixes:
 
+- A filter in a pane whose log is not growing showed "scanning 0%" and no lines until the mouse moved
+  over the pane (e.g. filters restored at start): the pane now redraws while its filter scans.
 - Settings rows with many choices (Theme, Interface scale) wrap onto a second line in a narrow window
   instead of running past the right edge.
 

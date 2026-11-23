@@ -41,6 +41,11 @@ A fast log tail viewer for Windows 11.
 - Import/Export (Settings › Import / Export): one `.tailpane` file with settings, hosts, workspaces,
   host keys and themes; SSH passwords optionally included, encrypted with an export password.
 - Find, include/exclude filter, highlight rules, go to line, clear view.
+- "All panes" button in the Find and Filter bars: every visible pane and floating copy gets the same
+  text and options; next / previous / close act on all of them. Each pane steps to its own next hit.
+  A tab shown later picks the search up when it comes into view; hidden tabs do no work. PiP windows
+  keep their own find and filter. Commands "Find in all panes" and "Filter all panes" open the bar
+  with the button on (no keys by default; Settings › Keyboard shortcuts).
 - Text selection like an editor: drag selects characters, Alt+drag a rectangle, the line-number
   gutter selects whole lines, double-click a word, triple-click a line.
 - Per pane: wrap long lines, text zoom (+/-), horizontal scrollbar, and a menu to open a file, a

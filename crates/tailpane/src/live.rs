@@ -28,6 +28,28 @@ pub struct UiConfig {
 
 impl Global for UiConfig {}
 
+/// "All panes" find and filter: the text and options the panes and floating
+/// copies of the main window share while the toggle in a find or filter bar
+/// is on. A view takes a change over when it is next drawn, so hidden tabs
+/// do no work and pick the search up when they come into view.
+#[derive(Clone, Default)]
+pub struct SharedSearch {
+    /// Goes up with every change.
+    pub version: u64,
+    /// Find text and options (`None` = each pane finds on its own).
+    pub find: Option<(String, tail_core::MatchOptions)>,
+    /// Version at which the shared find was closed together with its bars.
+    pub find_closed: u64,
+    /// The last "next / previous" (version it was asked at, forward).
+    pub step: Option<(u64, bool)>,
+    /// Filter texts and options (`None` = each pane filters on its own).
+    pub filter: Option<tail_app::FilterState>,
+    /// Version at which the shared filter was removed from every pane.
+    pub filter_closed: u64,
+}
+
+impl Global for SharedSearch {}
+
 impl UiConfig {
     pub fn new(settings: Settings, cx: &App) -> UiConfig {
         let (rules, rule_errors) = highlight::compile(&settings.highlight_rules);

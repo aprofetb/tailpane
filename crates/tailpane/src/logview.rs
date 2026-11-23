@@ -20,7 +20,7 @@ use tail_core::{FilterSpec, LineFilter, LogSource, MatchOptions, Matcher, Shorte
 
 use crate::actions::*;
 use crate::highlight::{self, SegStyle};
-use crate::live::UiConfig;
+use crate::live::{SharedSearch, UiConfig};
 use crate::save_lines::{self, Rows, SaveJob};
 use crate::selection::{Pos, Selection, copy_text, word_at};
 use crate::theme::slot_color;
@@ -43,6 +43,8 @@ struct FindBar {
     input: Entity<InputState>,
     opts: MatchOptions,
     matcher: Option<Matcher>,
+    /// Text and options `matcher` was made from.
+    compiled: Option<(String, MatchOptions)>,
     /// Source line of the current hit.
     current: Option<u64>,
     message: Option<SharedString>,
@@ -56,6 +58,8 @@ struct FilterBar {
     exclude: Entity<InputState>,
     opts: MatchOptions,
     filter: Option<LineFilter>,
+    /// Texts and options `filter` was made from.
+    applied: Option<tail_app::FilterState>,
     error: Option<SharedString>,
     debounce: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -130,6 +134,16 @@ pub struct LogView {
     filter_bar_hidden: bool,
     find: Option<FindBar>,
     filter: Option<FilterBar>,
+    /// Redraws this view shortly, while its filter is still scanning.
+    scan_tick: Option<Task<()>>,
+    /// Takes part in "All panes" find and filter (panes and floating copies).
+    shared: bool,
+    /// `SharedSearch` version this view has taken over.
+    shared_seen: u64,
+    /// The shared find / filter as this view last sent or took it over
+    /// (`None` = this view's bar is not shared).
+    find_synced: Option<(String, MatchOptions)>,
+    filter_synced: Option<tail_app::FilterState>,
     /// The filter as it was when it was closed (or as saved switched off):
     /// opening the filter again starts from it.
     remembered_filter: Option<tail_app::FilterState>,
@@ -180,6 +194,11 @@ impl LogView {
             filter_bar_hidden: false,
             find: None,
             filter: None,
+            scan_tick: None,
+            shared: false,
+            shared_seen: 0,
+            find_synced: None,
+            filter_synced: None,
             remembered_filter: None,
             clear_from: None,
             last_epoch: snap.reset_epoch,
@@ -194,6 +213,165 @@ impl LogView {
     pub fn with_original(mut self, on: bool) -> Self {
         self.show_original = on;
         self
+    }
+
+    /// Lets this view take part in "All panes" find and filter.
+    pub fn with_shared_search(mut self, cx: &mut Context<Self>) -> Self {
+        self.shared = true;
+        self._subs.push(cx.observe_global::<SharedSearch>(|_, cx| cx.notify()));
+        self
+    }
+
+    /// "All panes" is on for (find, filter), as far as this view is concerned.
+    fn shared_on(&self, cx: &App) -> (bool, bool) {
+        if !self.shared {
+            return (false, false);
+        }
+        let g = cx.global::<SharedSearch>();
+        (g.find.is_some(), g.filter.is_some())
+    }
+
+    /// Changes the shared search (this view already has the change).
+    fn update_shared(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut SharedSearch)) {
+        self.shared_seen = cx.update_global::<SharedSearch, _>(|g, _| {
+            g.version += 1;
+            f(g);
+            g.version
+        });
+    }
+
+    fn find_state(&self, cx: &App) -> Option<(String, MatchOptions)> {
+        self.find.as_ref().map(|f| (f.input.read(cx).value().to_string(), f.opts))
+    }
+
+    /// "All panes" on: sends this find bar's text and options to the others.
+    fn share_find(&mut self, cx: &mut Context<Self>) {
+        if !self.shared_on(cx).0 {
+            return;
+        }
+        let Some(st) = self.find_state(cx) else { return };
+        if self.find_synced.as_ref() == Some(&st) {
+            return;
+        }
+        self.find_synced = Some(st.clone());
+        self.update_shared(cx, |g| {
+            g.find = Some(st);
+            g.step = None;
+        });
+    }
+
+    /// The "All panes" button of the find bar.
+    fn toggle_shared_find(&mut self, cx: &mut Context<Self>) {
+        if !self.shared {
+            return;
+        }
+        if self.shared_on(cx).0 {
+            // Off: the bars stay open, each on its own again.
+            self.find_synced = None;
+            self.update_shared(cx, |g| {
+                g.find = None;
+                g.step = None;
+            });
+        } else if let Some(st) = self.find_state(cx) {
+            self.find_synced = Some(st.clone());
+            self.update_shared(cx, |g| {
+                g.find = Some(st);
+                g.step = None;
+            });
+        }
+        cx.notify();
+    }
+
+    /// "All panes" on: sends this filter bar's texts and options to the others.
+    fn share_filter(&mut self, cx: &mut Context<Self>) {
+        if !self.shared_on(cx).1 {
+            return;
+        }
+        let Some(st) = self.filter.as_ref().map(|f| f.state(false, cx)) else { return };
+        if self.filter_synced.as_ref() == Some(&st) {
+            return;
+        }
+        self.filter_synced = Some(st.clone());
+        self.update_shared(cx, |g| g.filter = Some(st));
+    }
+
+    /// The "All panes" button of the filter bar.
+    fn toggle_shared_filter(&mut self, cx: &mut Context<Self>) {
+        if !self.shared {
+            return;
+        }
+        if self.shared_on(cx).1 {
+            // Off: every pane keeps the filter it has, on its own again.
+            self.filter_synced = None;
+            self.update_shared(cx, |g| g.filter = None);
+        } else if let Some(st) = self.filter.as_ref().map(|f| f.state(false, cx)) {
+            self.filter_synced = Some(st.clone());
+            self.update_shared(cx, |g| g.filter = Some(st));
+        }
+        cx.notify();
+    }
+
+    /// Takes over the shared find and filter (called when this view is drawn
+    /// and has not seen the latest change).
+    fn adopt_shared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let g = cx.global::<SharedSearch>().clone();
+        if !self.shared || g.version == self.shared_seen {
+            return;
+        }
+        let seen = std::mem::replace(&mut self.shared_seen, g.version);
+        match &g.find {
+            Some(st) => {
+                self.ensure_find(window, cx);
+                if self.find_synced.as_ref() != Some(st) {
+                    self.find_synced = Some(st.clone());
+                    if let Some(f) = &mut self.find {
+                        f.opts = st.1;
+                        let input = f.input.clone();
+                        if input.read(cx).value().to_string() != st.0 {
+                            input.update(cx, |s, cx| s.set_value(st.0.clone(), window, cx));
+                        }
+                    }
+                    self.find_changed(cx);
+                }
+                if let Some((at, forward)) = g.step
+                    && at > seen
+                {
+                    self.find_step_local(forward, cx);
+                }
+            }
+            None => {
+                if self.find_synced.take().is_some() && g.find_closed > seen {
+                    self.close_find_quiet(cx);
+                }
+            }
+        }
+        match &g.filter {
+            Some(st) => {
+                if self.filter_synced.as_ref() != Some(st) {
+                    self.filter_synced = Some(st.clone());
+                    self.filter_bar_hidden = false;
+                    if self.filter.is_none() {
+                        self.remembered_filter = Some(st.clone());
+                        self.open_filter_bar(false, window, cx);
+                    } else if let Some(fb) = &mut self.filter {
+                        fb.opts.case_sensitive = st.case_sensitive;
+                        fb.opts.regex = st.regex;
+                        for (input, text) in [(fb.include.clone(), &st.include), (fb.exclude.clone(), &st.exclude)] {
+                            if input.read(cx).value().to_string() != *text {
+                                input.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                            }
+                        }
+                        self.apply_filter(cx);
+                    }
+                }
+            }
+            None => {
+                if self.filter_synced.take().is_some() && g.filter_closed > seen && self.filter.is_some() {
+                    self.close_filter_quiet(cx);
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub fn show_original(&self) -> bool {
@@ -306,6 +484,31 @@ impl LogView {
     // ------------------------------------------------------------- actions
 
     fn on_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_find(window, cx);
+        if let Some(f) = &self.find {
+            f.input.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Find with "All panes" on.
+    fn on_find_all(&mut self, _: &FindAllPanes, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_find(&Find, window, cx);
+        if !self.shared_on(cx).0 {
+            self.toggle_shared_find(cx);
+        }
+    }
+
+    /// Filter with "All panes" on.
+    fn on_filter_all(&mut self, _: &FilterAllPanes, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_toggle_filter(&ToggleFilter, window, cx);
+        if !self.shared_on(cx).1 {
+            self.toggle_shared_filter(cx);
+        }
+    }
+
+    /// Opens the find bar if it is not open (the focus stays where it is).
+    fn ensure_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find (Enter = next, Shift+Enter = previous)"));
             let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
@@ -313,18 +516,18 @@ impl LogView {
                 InputEvent::PressEnter { shift, .. } => this.find_step(!*shift, window, cx),
                 _ => {}
             });
-            self.find = Some(FindBar { input, opts: MatchOptions::default(), matcher: None, current: None, message: None, cancel: Arc::new(AtomicBool::new(false)), task: None, _sub: sub });
+            self.find = Some(FindBar { input, opts: MatchOptions::default(), matcher: None, compiled: None, current: None, message: None, cancel: Arc::new(AtomicBool::new(false)), task: None, _sub: sub });
         }
-        if let Some(f) = &self.find {
-            // Prefill with a single selected line's text? Keep the last query instead.
-            f.input.update(cx, |s, cx| s.focus(window, cx));
-        }
-        cx.notify();
     }
 
     fn find_changed(&mut self, cx: &mut Context<Self>) {
         let Some(f) = &mut self.find else { return };
         let q = f.input.read(cx).value().to_string();
+        // Nothing new (e.g. the text was set from the shared search).
+        if f.compiled.as_ref() == Some(&(q.clone(), f.opts)) {
+            return;
+        }
+        f.compiled = Some((q.clone(), f.opts));
         f.current = None;
         if q.is_empty() {
             f.matcher = None;
@@ -341,10 +544,19 @@ impl LogView {
                 }
             }
         }
+        self.share_find(cx);
         cx.notify();
     }
 
+    /// Next / previous hit; with "All panes" on, in every pane.
     fn find_step(&mut self, forward: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.shared_on(cx).0 && self.find.as_ref().is_some_and(|f| f.matcher.is_some()) {
+            self.update_shared(cx, |g| g.step = Some((g.version, forward)));
+        }
+        self.find_step_local(forward, cx);
+    }
+
+    fn find_step_local(&mut self, forward: bool, cx: &mut Context<Self>) {
         let first_visible = {
             let snap = self.source.snapshot();
             let rows = self.lines_for_rows(if self.follow { self.max_top(&snap) } else { self.top }, 1);
@@ -426,12 +638,25 @@ impl LogView {
         }
     }
 
-    /// Closes the find bar (stopping a running search) and refocuses the view.
+    /// Closes the find bar (stopping a running search) and refocuses the
+    /// view; with "All panes" on, closes the find bar of every pane.
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_synced.take().is_some() && self.shared_on(cx).0 {
+            self.update_shared(cx, |g| {
+                g.find = None;
+                g.step = None;
+                g.find_closed = g.version;
+            });
+        }
+        self.close_find_quiet(cx);
+        self.focus.focus(window, cx);
+    }
+
+    /// Closes the find bar; the focus stays where it is.
+    fn close_find_quiet(&mut self, cx: &mut Context<Self>) {
         if let Some(f) = self.find.take() {
             f.cancel.store(true, Ordering::Relaxed);
         }
-        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -454,6 +679,10 @@ impl LogView {
 
     /// Opens the filter bar with the remembered texts and options, if any.
     fn open_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_filter_bar(true, window, cx);
+    }
+
+    fn open_filter_bar(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let initial = self.remembered_filter.take();
         let include = cx.new(|cx| InputState::new(window, cx).placeholder("Show lines containing… (| separates alternatives in regex mode)"));
         let exclude = cx.new(|cx| InputState::new(window, cx).placeholder("Hide lines containing…"));
@@ -472,8 +701,10 @@ impl LogView {
                 }
             }));
         }
-        include.update(cx, |s, cx| s.focus(window, cx));
-        self.filter = Some(FilterBar { include, exclude, opts, filter: None, error: None, debounce: None, _subs: subs });
+        if focus {
+            include.update(cx, |s, cx| s.focus(window, cx));
+        }
+        self.filter = Some(FilterBar { include, exclude, opts, filter: None, applied: None, error: None, debounce: None, _subs: subs });
         self.last_removed = 0;
         if initial.is_some() {
             self.apply_filter(cx);
@@ -481,7 +712,21 @@ impl LogView {
         cx.notify();
     }
 
+    /// Removes the filter; with "All panes" on, from every pane.
     fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter_synced.take().is_some() && self.shared_on(cx).1 {
+            self.update_shared(cx, |g| {
+                g.filter = None;
+                g.filter_closed = g.version;
+            });
+        }
+        self.close_filter_quiet(cx);
+        // The filter input had the focus and is gone: give it back to the view.
+        self.focus.focus(window, cx);
+    }
+
+    /// Removes the filter; the focus stays where it is.
+    fn close_filter_quiet(&mut self, cx: &mut Context<Self>) {
         // Keep the selected/current line in view when the filter goes away.
         let anchor = self.sel.map(|s| s.line_range().1).or_else(|| self.lines_for_rows(self.top, 1).first().copied());
         self.remembered_filter = self.filter.take().map(|fb| fb.state(true, cx));
@@ -492,8 +737,6 @@ impl LogView {
             self.reveal_line(l, cx);
         }
         cx.emit(LogViewEvent::FilterChanged(self.remembered_filter.clone()));
-        // The filter input had the focus and is gone: give it back to the view.
-        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -508,6 +751,12 @@ impl LogView {
     fn apply_filter(&mut self, cx: &mut Context<Self>) {
         let Some(fb) = &mut self.filter else { return };
         let state = fb.state(false, cx);
+        // Nothing new (e.g. the texts were set from the shared filter): the
+        // lines are not scanned again.
+        if fb.applied.as_ref() == Some(&state) {
+            return;
+        }
+        fb.applied = Some(state.clone());
         let mut spec = FilterSpec::default();
         fb.error = None;
         let add = |text: &str, out: &mut Vec<Matcher>, err: &mut Option<SharedString>| {
@@ -527,6 +776,7 @@ impl LogView {
         // Aa and regex), so it does not reopen empty at the next start.
         let saved = tail_app::FilterState { disabled: state.is_empty(), ..state };
         cx.emit(LogViewEvent::FilterChanged((saved != tail_app::FilterState { disabled: true, ..Default::default() }).then_some(saved)));
+        self.share_filter(cx);
         cx.notify();
     }
 
@@ -869,6 +1119,22 @@ impl Render for LogView {
         let _took = Took(std::time::Instant::now());
         let snap = self.source.snapshot();
         self.sync_with_source(&snap);
+        // A filter scanning a log that does not grow: nothing else redraws
+        // the view (a pane the mouse and keyboard are not in), so its
+        // progress and matches would not show.
+        if self.scan_tick.is_none() && self.filter_progress(&snap).is_some_and(|(_, done, total)| done < total) {
+            self.scan_tick = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.scan_tick = None;
+                    cx.notify();
+                });
+            }));
+        }
+        // "All panes" find or filter changed since this view was last drawn.
+        if self.shared && cx.global::<SharedSearch>().version != self.shared_seen {
+            cx.defer_in(window, |this, window, cx| this.adopt_shared(window, cx));
+        }
         let bars = (self.find.is_some(), self.filter.is_some());
         if bars != self.reported_bars {
             self.reported_bars = bars;
@@ -1339,6 +1605,8 @@ impl Render for LogView {
             .on_action(cx.listener(|this, _: &FindNext, w, cx| this.find_step(true, w, cx)))
             .on_action(cx.listener(|this, _: &FindPrev, w, cx| this.find_step(false, w, cx)))
             .on_action(cx.listener(Self::on_toggle_filter))
+            .on_action(cx.listener(Self::on_find_all))
+            .on_action(cx.listener(Self::on_filter_all))
             .on_action(cx.listener(Self::on_close_bars))
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_select_all))
@@ -1411,6 +1679,7 @@ impl LogView {
             .child(toggle_button("find-case", "Aa", "Match case", f.opts.case_sensitive, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_find_opt(0, cx))))
             .child(toggle_button("find-word", "W", "Whole word", f.opts.whole_word, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_find_opt(1, cx))))
             .child(toggle_button("find-re", ".*", "Regular expression", f.opts.regex, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_find_opt(2, cx))))
+            .when(self.shared, |d| d.child(toggle_button("find-all", "All panes", "All panes: every visible pane finds this text, and next / previous / close act on all of them", self.shared_on(cx).0, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_shared_find(cx)))))
             .when_some(f.message.clone(), |d, m| d.child(div().px_1().text_xs().text_color(theme.muted_foreground).child(m)))
             .child(Button::new("find-prev").xsmall().ghost().icon(IconName::ChevronUp).tooltip("Previous (Shift+F3)").on_click(cx.listener(|this, _, w, cx| this.find_step(false, w, cx))))
             .child(Button::new("find-next").xsmall().ghost().icon(IconName::ChevronDown).tooltip("Next (F3)").on_click(cx.listener(|this, _, w, cx| this.find_step(true, w, cx))))
@@ -1438,6 +1707,7 @@ impl LogView {
             .child(div().flex_1().child(Input::new(&f.exclude).small().cleanable(true).prefix(gpui_kit::component::Icon::new(IconName::EyeOff).xsmall())))
             .child(toggle_button("flt-case", "Aa", "Match case", f.opts.case_sensitive, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_filter_opt(0, cx))))
             .child(toggle_button("flt-re", ".*", "Regular expression", f.opts.regex, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_filter_opt(1, cx))))
+            .when(self.shared, |d| d.child(toggle_button("flt-all", "All panes", "All panes: every visible pane gets this filter, and removing it removes it from all of them", self.shared_on(cx).1, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_shared_filter(cx)))))
             .when_some(f.error.clone().map(|e| e.to_string()).or(progress), |d, m| d.child(div().px_1().text_xs().text_color(theme.muted_foreground).child(m)))
             .child(Button::new("flt-close").xsmall().ghost().icon(IconName::Close).tooltip("Remove filter").on_click(cx.listener(|this, _, w, cx| this.close_filter(w, cx))))
     }

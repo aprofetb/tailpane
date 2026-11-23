@@ -355,7 +355,7 @@ impl TailApp {
         };
         let follow = s.follow && settings.follow_on_open;
         let id = s.id.clone();
-        let view = cx.new(|cx| LogView::new(id.clone(), source.clone(), follow, s.wrap, s.zoom, cx).with_original(s.original_lines));
+        let view = cx.new(|cx| LogView::new(id.clone(), source.clone(), follow, s.wrap, s.zoom, cx).with_original(s.original_lines).with_shared_search(cx));
         if let Some(f) = &s.filter {
             view.update(cx, |v, cx| v.restore_filter(f, window, cx));
         }
@@ -1306,7 +1306,7 @@ impl TailApp {
     fn start_float(&mut self, fp: &FloatPane, window: &mut Window, cx: &mut Context<Self>) {
         let Some(l) = self.live.get(&fp.session) else { return };
         let source = l.source.clone();
-        let view = cx.new(|cx| LogView::new(fp.session.clone(), source, fp.view.follow, fp.view.wrap, fp.view.zoom, cx).with_original(fp.view.original_lines));
+        let view = cx.new(|cx| LogView::new(fp.session.clone(), source, fp.view.follow, fp.view.wrap, fp.view.zoom, cx).with_original(fp.view.original_lines).with_shared_search(cx));
         if let Some(f) = &fp.view.filter {
             view.update(cx, |v, cx| v.restore_filter(f, window, cx));
         }
