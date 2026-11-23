@@ -1,3 +1,4 @@
 /target/
 *.json.tmp
 *.json.corrupt
+THIRD-PARTY-NOTICES.html

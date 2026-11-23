@@ -1,0 +1,48 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: For a security problem, do not open an issue; see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Tailpane version
+      description: Settings › About
+      placeholder: "0.7.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Kind of log
+      multiple: true
+      options: [Local file, Rotating log, Remote (SSH), Command, Not about a log]
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or anything else
+      description: Please remove host names, paths or log lines you do not want to publish.

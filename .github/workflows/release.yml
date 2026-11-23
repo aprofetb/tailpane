@@ -2,7 +2,7 @@
 #
 # - Push a tag like v0.5.0 (matching `version` in Cargo.toml): builds on a
 #   clean Windows machine, runs the tests, and creates a GitHub release with
-#   the zip, the exe and their SHA-256 checksums. The release notes are the
+#   the zip, the exe, their SHA-256 checksums and the third-party notices. The release notes are the
 #   matching section of CHANGELOG.md.
 # - "Run workflow" (manual): the same build and tests; the zip is kept as a
 #   workflow artifact, nothing is released.
@@ -46,6 +46,14 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p tailpane
 
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
+      - name: Third-party notices
+        run: cargo about generate --locked about.hbs -o THIRD-PARTY-NOTICES.html
+
       - name: Package
         id: package
         shell: pwsh
@@ -53,7 +61,7 @@ jobs:
           $v = "${{ steps.version.outputs.version }}"
           $name = "tailpane-$v-windows-x64"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/release/tailpane.exe, README.md, LICENSE, CHANGELOG.md $name
+          Copy-Item target/release/tailpane.exe, README.md, LICENSE, CHANGELOG.md, THIRD-PARTY-NOTICES.html $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           Copy-Item target/release/tailpane.exe "tailpane-$v.exe"
           $sums = foreach ($f in "$name.zip", "tailpane-$v.exe") { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f }
@@ -86,4 +94,4 @@ jobs:
         shell: pwsh
         run: |
           $v = "${{ steps.version.outputs.version }}"
-          gh release create "$env:GITHUB_REF_NAME" "${{ steps.package.outputs.name }}.zip" "tailpane-$v.exe" SHA256SUMS.txt --title "Tailpane $v" --notes-file release-notes.md
+          gh release create "$env:GITHUB_REF_NAME" "${{ steps.package.outputs.name }}.zip" "tailpane-$v.exe" SHA256SUMS.txt THIRD-PARTY-NOTICES.html --title "Tailpane $v" --notes-file release-notes.md

@@ -1,0 +1,9 @@
+# Keeps the GitHub Actions used by the workflows up to date. Rust dependencies are
+# updated by hand (GPUI's Windows backend is vendored and patched, see vendor/README.md);
+# security alerts for them come from Dependabot alerts in the repository settings.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

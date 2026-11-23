@@ -1,6 +1,13 @@
 # Tailpane
 
-A fast log tail viewer for Windows 11.
+A fast log tail viewer for Windows 11: many logs at once, in tabs and a grid you arrange, local or
+over SSH, light on CPU and memory. One small exe, nothing to install.
+
+![Tailpane with four logs in a grid, colored tabs and an error filter](docs/screenshot.png)
+
+**Download:** the latest zip or exe from [Releases](https://github.com/aprofetb/tailpane/releases)
+(Windows 11, x64). See [Run](#run).
+
 
 - One tab per log, in a global tab list on top or as a vertical list on the left (Ctrl+Shift+B).
 - Tabs that get new lines show a dot and a count; the view never switches by itself. The count clears
@@ -345,3 +352,15 @@ The icon is drawn by `scripts/make_icon.py` (Pillow) into `crates/tailpane/asset
 Measurement scripts: `scripts/acceptance.ps1` (S1–S4, S7), `scripts/tail-cpu.ps1`,
 `scripts/measure.ps1`. Results: `docs/acceptance-results.md`. Set `TAILPANE_TRACE=1` to log startup
 timing and render counts to `%TEMP%\tailpane-startup.txt`.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Security
+problems: please report them privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Tailpane is built on [GPUI](https://github.com/zed-industries/zed) and
+[gpui-kit](https://github.com/longbridge/gpui-kit) (Apache-2.0); the icons are from
+[Lucide](https://lucide.dev) (ISC). The licenses of all bundled libraries are in
+`THIRD-PARTY-NOTICES.html`, shipped with every release.
