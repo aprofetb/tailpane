@@ -107,7 +107,7 @@ impl PipView {
                     cx.notify();
                 }
                 LogViewEvent::BarsChanged => cx.notify(),
-                LogViewEvent::ReachedEnd | LogViewEvent::Activated => {}
+                LogViewEvent::ReachedEnd | LogViewEvent::Activated | LogViewEvent::RunHeld => {}
             }),
             cx.subscribe_in(&slider, window, |this, _, ev: &SliderEvent, window, cx| {
                 let SliderEvent::Change(v) = ev else { return };

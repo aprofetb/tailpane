@@ -23,6 +23,10 @@ pub struct BackupView {
     ex_pw2: Entity<InputState>,
     // import
     loaded: Option<(PathBuf, Bundle)>,
+    /// For the loaded file: what its tabs and hosts would run or open, and
+    /// the hosts its trusted keys are for.
+    notes: Vec<String>,
+    key_hosts: Vec<String>,
     im: [bool; 5],
     im_secrets: bool,
     im_pw: Entity<InputState>,
@@ -41,6 +45,8 @@ impl BackupView {
             ex_pw: pw("Export password", window, cx),
             ex_pw2: pw("Repeat the password", window, cx),
             loaded: None,
+            notes: Vec::new(),
+            key_hosts: Vec::new(),
             im: [true; 5],
             im_secrets: true,
             im_pw: pw("Password used when exporting", window, cx),
@@ -96,6 +102,8 @@ impl BackupView {
                 Ok(b) => {
                     this.im = [b.shared_settings().is_some(), b.hosts.is_some(), !b.all_workspaces().is_empty(), b.known_hosts.is_some(), b.themes.is_some()];
                     this.im_secrets = b.secrets.is_some();
+                    this.notes = bundle::import_notes(&b);
+                    this.key_hosts = bundle::known_host_names(&b);
                     this.loaded = Some((path, b));
                     this.message = None;
                     cx.notify();
@@ -186,6 +194,31 @@ impl Render for BackupView {
                         })));
                     }
                 }
+                if (self.im[1] || self.im[2]) && !self.notes.is_empty() {
+                    const SHOWN: usize = 12;
+                    let mut list = v_flex()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(theme.warning)
+                        .text_sm()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Check before importing: these tabs and hosts run commands, connect to servers or open network paths"))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child("Imported tabs like these do not start by themselves: each shows what it does and a Run button."));
+                    for n in self.notes.iter().take(SHOWN) {
+                        list = list.child(div().font_family("Cascadia Mono").text_xs().child(n.clone()));
+                    }
+                    if self.notes.len() > SHOWN {
+                        list = list.child(div().text_xs().text_color(theme.muted_foreground).child(format!("and {} more", self.notes.len() - SHOWN)));
+                    }
+                    v = v.child(list);
+                }
+                if self.im[3] && !self.key_hosts.is_empty() {
+                    v = v.child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+                        "Trusted host keys for: {}. Only import keys from a file you made or trust: Tailpane then connects to these hosts without asking. Keys for hosts that already have one here are skipped.",
+                        self.key_hosts.join(", ")
+                    )));
+                }
                 if b.secrets.is_some() {
                     v = v
                         .child(Checkbox::new("im-secrets").label("Passwords and passphrases (encrypted)").checked(self.im_secrets).on_change(cx.listener(|this, val: &bool, _, cx| {
@@ -195,7 +228,7 @@ impl Render for BackupView {
                         .when(self.im_secrets, |d| d.child(div().w(px(300.)).child(Input::new(&self.im_pw).small())));
                 }
                 v = v
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("Settings replace the current settings. Hosts, snippets and themes with the same name are replaced, others are added. Workspaces are added (\"Name (imported)\" if the name is taken). Host keys are added if missing."))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child("Settings replace the current settings. Hosts and snippets that match yours are updated; one with the same name but another server, user, sign-in or command is added as \"(imported)\", so your saved passwords stay with your hosts. Passwords are imported with their hosts. Workspaces are added (\"Name (imported)\" if the name is taken). Themes with the same name are replaced."))
                     .child(h_flex().child(Button::new("do-import").primary().small().label("Import").on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))));
             }
             v

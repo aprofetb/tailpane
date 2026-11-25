@@ -88,6 +88,8 @@ pub enum LogViewEvent {
     ReachedEnd,
     /// The find or filter bar opened or closed.
     BarsChanged,
+    /// Run was clicked on an imported tab that was held.
+    RunHeld,
 }
 
 pub const ZOOM_MIN: f32 = 0.5;
@@ -112,6 +114,9 @@ pub struct LogView {
     pub zoom: f32,
     /// Show the lines as they are in the log, ignoring "Shorten lines" rules.
     show_original: bool,
+    /// An imported tab that is held: what starting it will do (shown with a
+    /// Run button instead of the log).
+    held: Option<SharedString>,
     /// Layout of the last frame, for mouse hit-testing.
     last_cw: f32,
     last_gutter_w: f32,
@@ -180,6 +185,7 @@ impl LogView {
             wrap_override,
             zoom: zoom.clamp(ZOOM_MIN, ZOOM_MAX),
             show_original: false,
+            held: None,
             last_cw: 8.0,
             last_gutter_w: 0.0,
             last_rh: 18.0,
@@ -212,6 +218,12 @@ impl LogView {
     /// Starts with "Show original lines" on or off (as saved with the tab).
     pub fn with_original(mut self, on: bool) -> Self {
         self.show_original = on;
+        self
+    }
+
+    /// Shows a held imported tab: `what` starting it will do, and Run.
+    pub fn with_held(mut self, what: Option<String>) -> Self {
+        self.held = what.map(Into::into);
         self
     }
 
@@ -1446,7 +1458,36 @@ impl Render for LogView {
         .size_full();
 
         let indexing_banner = snap.indexing.map(|p| format!("Indexing {:.0}% — showing the end of the file", p * 100.0));
-        let empty_note = (rows_total == 0 && !preview).then(|| {
+        let held_panel = self.held.clone().map(|what| {
+            let t = cx.theme();
+            let (warn, bg, fg, muted_fg, muted_bg, ui_font) = (t.warning, t.background, t.foreground, t.muted_foreground, t.muted, t.font_family.clone());
+            v_flex()
+                .absolute()
+                .top(px(12.))
+                .left(px(12.))
+                .right(px(24.))
+                .gap_2()
+                .p_3()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(warn)
+                .bg(bg)
+                .font_family(ui_font)
+                .text_sm()
+                .line_height(relative(1.4))
+                .text_color(fg)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Imported tab, not started"))
+                .child(div().text_color(muted_fg).child("This tab came from an imported .tailpane file. Starting it will:"))
+                .child(div().font_family(mono.clone()).p_2().rounded(px(4.)).bg(muted_bg).child(what))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(Button::new("run-held").primary().small().label("Run").on_click(cx.listener(|_, _, _, cx| cx.emit(LogViewEvent::RunHeld))))
+                        .child(div().text_xs().text_color(muted_fg).child("To change it first: right-click the tab › Edit…")),
+                )
+        });
+        let empty_note = (rows_total == 0 && !preview && self.held.is_none()).then(|| {
             if self.is_filtered() {
                 "No lines match the filter".to_string()
             } else if self.clear_from.is_some() {
@@ -1473,6 +1514,7 @@ impl Render for LogView {
             .child(measure)
             .child(body)
             .when_some(empty_note, |d, n| d.child(div().absolute().top(px(12.)).left(px(gutter_w)).text_color(muted).child(n)))
+            .when_some(held_panel, |d, p| d.child(p))
             .when(show_bar, |d| {
                 d.child(
                     div().absolute().top_0().right_0().bottom_0().w(px(10.)).child(

@@ -231,6 +231,39 @@ fn untrusted_host_key_refuses_connection() {
     assert!(srv.commands.lock().is_empty(), "nothing executed on an untrusted host");
 }
 
+/// Records what it was asked about, and refuses.
+struct StatusVerifier(Mutex<Vec<HostKeyStatus>>);
+impl HostKeyVerifier for StatusVerifier {
+    fn verify(&self, _: &str, _: u16, _: &str, _: &str, status: HostKeyStatus) -> bool {
+        self.0.lock().push(status);
+        false
+    }
+}
+
+#[test]
+fn a_known_host_offering_another_kind_of_key_is_flagged() {
+    use russh::keys::PrivateKey;
+    use russh::keys::ssh_key::{Algorithm, EcdsaCurve};
+    let srv = start_server();
+    let dir = tempfile::tempdir().unwrap();
+    // The host is trusted with an ECDSA key; the server offers its Ed25519 key.
+    let mut rng = getrandom::rand_core::UnwrapErr(getrandom::SysRng);
+    let other = PrivateKey::random(&mut rng, Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 }).unwrap();
+    let known = dir.path().join("kh");
+    std::fs::write(&known, format!("[127.0.0.1]:{} {}\n", srv.port, other.public_key().to_openssh().unwrap())).unwrap();
+    let v = Arc::new(StatusVerifier(Mutex::new(Vec::new())));
+    let eng = Engine::new();
+    let w = eng.open_stream("remote", SourceOptions::default()).unwrap();
+    let src = w.source().clone();
+    let _feed = SshFeed::start(w, config(srv.port, SshAuth::Password("pw".into()), known.clone(), v.clone(), "tail"));
+    wait_for("error", 10, || matches!(src.snapshot().status, Status::Error(_)));
+    assert_eq!(*v.0.lock(), vec![HostKeyStatus::OtherType]);
+    let Status::Error(e) = src.snapshot().status else { unreachable!() };
+    assert!(e.contains("new kind of host key not trusted"), "{e}");
+    assert!(srv.commands.lock().is_empty(), "nothing executed");
+    assert_eq!(std::fs::read_to_string(&known).unwrap().lines().count(), 1, "nothing learned");
+}
+
 #[test]
 fn remote_exit_ends_the_stream() {
     let srv = start_server();

@@ -132,6 +132,13 @@ impl HostKeyVerifier for UiVerifier {
 /// Opens the source for a session and starts whatever feeds it.
 pub fn open(session: &Session, settings: &Settings, hosts: &HostsFile, engine: &Engine, verifier: Arc<dyn HostKeyVerifier>) -> Result<(Arc<LogSource>, Feed), String> {
     let opts = settings.source_options(session.encoding.as_deref());
+    if session.held {
+        // An imported tab that runs something: not started until Run.
+        let label = session.display_title(|id| hosts.host(id).map(|h| h.name.clone()));
+        let w = engine.open_stream(label, opts).map_err(|e| format!("cannot create stream buffer: {e}"))?;
+        w.set_status(tail_core::Status::Held);
+        return Ok((w.source().clone(), Feed::None));
+    }
     match &session.spec {
         SourceSpec::File { path } => Ok((engine.open_file(path, opts), Feed::None)),
         SourceSpec::Rotating { folder, pattern } => Ok((engine.open_rotating(folder, pattern.clone(), opts), Feed::None)),
@@ -166,6 +173,13 @@ pub fn open(session: &Session, settings: &Settings, hosts: &HostsFile, engine: &
                 },
                 AuthMethod::KeyFile { path } => SshAuth::Key { path: path.clone(), passphrase: secret },
             };
+            // The rotating preset's reset sequence: only with this tab's token.
+            let token = tail_app::remote::random_token();
+            let bound = tail_app::remote::bind_controls(template, &token);
+            if bound.is_some() {
+                w.enable_controls(&token);
+            }
+            let template = bound.as_deref().unwrap_or(template);
             let cfg = FeedConfig {
                 target: SshTarget {
                     host: host.host.clone(),

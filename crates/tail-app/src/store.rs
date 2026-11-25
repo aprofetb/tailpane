@@ -62,7 +62,15 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
 pub fn safe_file_stem(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' }).collect();
     let s = s.trim().to_string();
-    if s.is_empty() { "untitled".into() } else { s }
+    // Names Windows reserves for devices cannot be file or folder names.
+    const RESERVED: [&str; 22] = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+    if s.is_empty() {
+        "untitled".into()
+    } else if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(&s)) {
+        format!("{s}_")
+    } else {
+        s
+    }
 }
 
 #[cfg(test)]

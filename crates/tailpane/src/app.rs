@@ -355,17 +355,25 @@ impl TailApp {
         };
         let follow = s.follow && settings.follow_on_open;
         let id = s.id.clone();
-        let view = cx.new(|cx| LogView::new(id.clone(), source.clone(), follow, s.wrap, s.zoom, cx).with_original(s.original_lines).with_shared_search(cx));
+        let held = s.held.then(|| s.spec.trust_note(&self.hosts));
+        let view = cx.new(|cx| LogView::new(id.clone(), source.clone(), follow, s.wrap, s.zoom, cx).with_original(s.original_lines).with_held(held).with_shared_search(cx));
         if let Some(f) = &s.filter {
             view.update(cx, |v, cx| v.restore_filter(f, window, cx));
         }
         let sid = id.clone();
-        let sub = cx.subscribe_in(&view, window, move |this, _, ev: &LogViewEvent, _w, cx| match ev {
+        let sub = cx.subscribe_in(&view, window, move |this, _, ev: &LogViewEvent, w, cx| match ev {
             LogViewEvent::Activated => {
                 if let Some(p) = this.ws.layout.pane_of(&sid) {
                     this.focus_pane(p, cx);
                 }
                 this.refresh_unread(&sid, cx);
+            }
+            LogViewEvent::RunHeld => {
+                if let Some(s) = this.ws.session_mut(&sid) {
+                    s.held = false;
+                }
+                this.schedule_save(cx);
+                this.restart_session(&sid, w, cx);
             }
             LogViewEvent::ReachedEnd => this.refresh_unread(&sid, cx),
             LogViewEvent::BarsChanged => cx.notify(),
@@ -1022,8 +1030,10 @@ impl TailApp {
             if let Some(t) = title {
                 s.title = t;
             }
+            // Saved in the Edit form: the user has seen what it runs.
+            s.held = false;
         }
-        if source_changed {
+        if source_changed || cur.held {
             self.restart_session(id, window, cx);
         }
         self.refresh_pip_titles(cx);
@@ -1324,6 +1334,7 @@ impl TailApp {
         let sid = fp.session.clone();
         let sub = cx.subscribe_in(&view, window, move |this, _, ev: &LogViewEvent, _w, cx| match ev {
             LogViewEvent::Activated => this.raise_float(fid, cx),
+            LogViewEvent::RunHeld => {}
             LogViewEvent::ReachedEnd => this.refresh_unread(&sid, cx),
             LogViewEvent::BarsChanged => cx.notify(),
             LogViewEvent::FilterChanged(f) => {

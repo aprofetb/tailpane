@@ -24,3 +24,6 @@ Only the latest release gets fixes.
   shown to you to accept, and a host whose key changed is refused.
 - An export (`.tailpane` file) contains SSH passwords only when "Include SSH passwords" is ticked, and
   then they are encrypted with an export password you choose.
+- Importing a `.tailpane` file never runs anything by itself: imported tabs that run a command,
+  connect over SSH or open a network path wait for you to click Run, and an imported host never
+  takes over the saved password of one of yours.

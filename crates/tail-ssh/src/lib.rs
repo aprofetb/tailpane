@@ -38,6 +38,9 @@ pub enum HostKeyStatus {
     Unknown,
     /// Differs from the recorded key: possible man-in-the-middle.
     Changed,
+    /// The host is known with a key of another type, and now offers this
+    /// one: a changed server setup, or someone intercepting.
+    OtherType,
 }
 
 /// Decides whether to trust a host key. May block (e.g. waiting for a dialog).
@@ -200,6 +203,9 @@ impl client::Handler for Handler {
         let alg = pk.algorithm().to_string();
         let status = match russh::keys::check_known_hosts_path(&self.host, self.port, pk, &self.known_hosts) {
             Ok(true) => return Ok(true),
+            // russh reports a recorded key of another type as "not known":
+            // say so, rather than asking as if it were a first connection.
+            Ok(false) if russh::keys::known_hosts::known_host_keys_path(&self.host, self.port, &self.known_hosts).is_ok_and(|k| !k.is_empty()) => HostKeyStatus::OtherType,
             Ok(false) => HostKeyStatus::Unknown,
             Err(russh::keys::Error::KeyChanged { .. }) => HostKeyStatus::Changed,
             Err(e) => {
@@ -215,11 +221,12 @@ impl client::Handler for Handler {
         if !ok {
             *self.rejected.lock() = Some(match status {
                 HostKeyStatus::Unknown => format!("host key not trusted ({alg} {fp})"),
+                HostKeyStatus::OtherType => format!("new kind of host key not trusted ({alg} {fp})"),
                 HostKeyStatus::Changed => format!("HOST KEY CHANGED for {}:{} ({alg} {fp}); refusing to connect", self.host, self.port),
             });
             return Ok(false);
         }
-        if status == HostKeyStatus::Unknown
+        if status != HostKeyStatus::Changed
             && let Err(e) = russh::keys::known_hosts::learn_known_hosts_path(&self.host, self.port, pk, &self.known_hosts)
         {
             *self.rejected.lock() = Some(format!("cannot save known_hosts: {e}"));

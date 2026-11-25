@@ -3,6 +3,7 @@ name = "tail-ssh"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "SSH command streams for Tailpane (russh)"
 
 [dependencies]

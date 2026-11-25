@@ -275,12 +275,13 @@ fn stream_spool_compacts_and_keeps_newest() {
 fn stream_reset_sequence_clears_and_names_the_new_file() {
     let eng = Engine::new();
     let w = eng.open_stream("rotating", SourceOptions { strip_ansi: false, ..fast_opts() }).unwrap();
+    w.enable_controls("t0k");
     let s = w.source().clone();
     w.append(b"old 1\nold 2\n").unwrap();
     wait_for("old", || lines(&s) == ["old 1", "old 2"]);
     let epoch = s.snapshot().reset_epoch;
     // The sequence is cut across two writes, with text before and after it.
-    w.append(b"old 3\n\x1b]tailpane;re").unwrap();
+    w.append(b"old 3\n\x1b]tailpane;t0k;re").unwrap();
     w.append(b"set;catalina.2026-11-19.log\x07\nnew 1\n").unwrap();
     wait_for("reset", || s.snapshot().reset_epoch > epoch);
     wait_for("new content", || lines(&s).len() == 2);
@@ -294,8 +295,26 @@ fn stream_reset_sequence_clears_and_names_the_new_file() {
     wait_for("text kept", || lines(&s).len() == 3);
     assert_eq!(lines(&s)[2].as_str(), "a \u{1b}]tailx b");
     // Unknown commands are dropped; text goes on.
-    w.append(b"\x1b]tailpane;other\x07\nnew 2\n").unwrap();
+    w.append(b"\x1b]tailpane;t0k;other\x07\nnew 2\n").unwrap();
     wait_for("new 2", || lines(&s).last().map(String::as_str) == Some("new 2"));
+}
+
+#[test]
+fn reset_sequence_needs_the_stream_token() {
+    let eng = Engine::new();
+    let w = eng.open_stream("plain", SourceOptions { strip_ansi: false, ..fast_opts() }).unwrap();
+    let s = w.source().clone();
+    let epoch = s.snapshot().reset_epoch;
+    // A stream without a token (a local command, tail -F) shows it as text.
+    w.append(b"one\n\x1b]tailpane;reset;x\x07\ntwo\n").unwrap();
+    wait_for("two", || lines(&s).last().map(String::as_str) == Some("two"));
+    assert_eq!(lines(&s).len(), 3);
+    // With a token, a sequence with another token is text too.
+    w.enable_controls("abc");
+    w.append(b"\x1b]tailpane;zzz;reset;y\x07\nthree\n").unwrap();
+    wait_for("three", || lines(&s).last().map(String::as_str) == Some("three"));
+    assert_eq!(lines(&s).len(), 5);
+    assert_eq!(s.snapshot().reset_epoch, epoch, "nothing was cleared");
 }
 
 #[test]

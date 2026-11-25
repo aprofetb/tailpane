@@ -252,11 +252,18 @@ asks for an export password (8+ characters); the passwords and key passphrases a
 XChaCha20-Poly1305 using a key derived from that password with Argon2id (64 MiB, 3 passes). The rest of
 the file is not encrypted. There is no way to recover the export password.
 
-Import shows what the file contains and lets you pick parts. Settings replace the current settings;
-hosts, snippets and themes with the same id or name are replaced and others added; workspaces are added
-(as "Name (imported)" if the name is taken); host keys are added if missing. Files exported by 0.4 or
-older still import (their saved layouts become workspaces). A wrong password stops the import before
-anything is changed.
+Import shows what the file contains and lets you pick parts. Settings replace the current settings.
+Hosts and snippets that match yours are updated; a host with the same id but another server, user or
+sign-in, or a snippet with another command, is added as "Name (imported)", so your saved passwords stay
+with your hosts. Passwords in the file are stored only for the hosts imported with it. Workspaces are
+added (as "Name (imported)" if the name is taken). Host keys are added for hosts that have none yet.
+Themes with the same name are replaced. Files exported by 0.4 or older still import (their saved
+layouts become workspaces). A wrong password stops the import before anything is changed.
+
+A file from someone else cannot run anything by itself. Before importing, the screen lists the tabs
+that run a command, connect over SSH or open a network path, and the hosts whose keys would be
+trusted. After importing, those tabs wait: each shows what it would do and a Run button (Edit… in the
+tab menu also starts it).
 
 ## Theme editor
 
@@ -355,8 +362,8 @@ timing and render counts to `%TEMP%\tailpane-startup.txt`.
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Security
-problems: please report them privately as described in [SECURITY.md](SECURITY.md).
+Bug reports and ideas are welcome as issues; pull requests are not taken at the moment (see
+[CONTRIBUTING.md](CONTRIBUTING.md)). Security problems: please report them privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

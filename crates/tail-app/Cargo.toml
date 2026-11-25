@@ -3,6 +3,7 @@ name = "tail-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Tailpane application model: settings, sessions, layouts, SSH profiles (UI-independent)"
 
 [dependencies]

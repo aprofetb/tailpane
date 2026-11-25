@@ -156,7 +156,7 @@ fn render(template: &str, params: &HashMap<String, String>, powershell: bool, en
             let name = &rest[1..1 + end];
             if let Some(v) = params.get(name) {
                 if in_single {
-                    out.push_str(&if powershell { v.replace('\'', "''") } else { v.replace('\'', "'\\''") });
+                    out.push_str(&if powershell { ps_quote(v) } else { v.replace('\'', "'\\''") });
                 } else {
                     out.push_str(v);
                 }
@@ -173,6 +173,41 @@ fn render(template: &str, params: &HashMap<String, String>, powershell: bool, en
     out
 }
 
+/// Escapes a value for a PowerShell single-quoted string: doubles every
+/// character PowerShell treats as a single quote (', and the typographic
+/// ‘ ’ ‚ ‛, which it accepts too).
+fn ps_quote(v: &str) -> String {
+    let mut out = String::with_capacity(v.len() + 2);
+    for c in v.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The in-band reset sequence as the rotating preset prints it (see
+/// `tail_core::CONTROL_PREFIX`).
+const RESET_MARK: &str = "]tailpane;reset;";
+
+/// If the template prints the in-band reset sequence, returns it with
+/// `token` in the sequence. The tab then obeys only sequences carrying the
+/// token, which the lines of a log cannot know.
+pub fn bind_controls(template: &str, token: &str) -> Option<String> {
+    template.contains(RESET_MARK).then(|| template.replace(RESET_MARK, &format!("]tailpane;{token};reset;")))
+}
+
+/// A random hex token for [`bind_controls`].
+pub fn random_token() -> String {
+    let mut b = [0u8; 12];
+    if getrandom::fill(&mut b).is_err() {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        b.copy_from_slice(&t.to_le_bytes()[..12]);
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 /// Id of the preset that follows rotating logs on a Windows host.
 pub const ROTATING_PS: &str = "ps-rotating";
 
@@ -180,11 +215,22 @@ pub const ROTATING_PS: &str = "ps-rotating";
 /// commands with PowerShell (which expanded the script's `$` variables).
 const ROTATING_PS_V1: &str = r#"powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d='{folder}'; $p='{pattern}'; $n=[int]'{tail}'; $o=[Console]::Out; $cur=''; $fs=$null; $rd=$null; $part=''; $k=0; $said=$false; while($true){ if($k % 2 -eq 0){ $f=Get-ChildItem -LiteralPath $d -Filter $p -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $p } | Sort-Object { [regex]::Replace($_.Name.ToLower(),'\d+',{ $args[0].Value.PadLeft(20,'0') }) } | Select-Object -Last 1; if($f -and $f.FullName -ne $cur){ if($rd){ $rd.Dispose() }; $first=($cur -eq ''); $cur=$f.FullName; $o.Write([char]27+']tailpane;reset;'+$f.Name+[char]7+[char]10); $fs=[IO.File]::Open($cur,'Open','Read','ReadWrite,Delete'); $len=$fs.Length; $rd=New-Object IO.StreamReader($fs,[Text.Encoding]::Default,$true); $part=''; if($first){ if($n -gt 0){ Get-Content -LiteralPath $cur -Tail $n | ForEach-Object { $o.WriteLine($_) } }; $fs.Position=$len; $rd.DiscardBufferedData() } } elseif(-not $f -and -not $cur -and -not $said){ $o.WriteLine('waiting for a file matching '+$p+' in '+$d); $said=$true } }; $k++; if($rd){ if($fs.Length -lt $fs.Position){ $fs.Position=0; $rd.DiscardBufferedData(); $part='' }; $t=$rd.ReadToEnd(); if($t){ $t=$part+$t; $i=$t.LastIndexOf([char]10); if($i -ge 0){ $o.Write($t.Substring(0,$i+1)); $part=$t.Substring($i+1) } else { $part=$t } } }; Start-Sleep -Milliseconds 500 }""#;
 
-/// Upgrades a template that is a known broken version of a preset (in a
-/// snippet list or a saved tab). Returns whether it changed.
+/// Earlier texts of presets: (preset id, old template). The first rotating
+/// preset broke under PowerShell; the others left numbers and names
+/// unquoted, or (Get-Content) let a path break out of its quotes.
+const OLD_PRESETS: [(&str, &str); 5] = [
+    (ROTATING_PS, ROTATING_PS_V1),
+    ("ps-get-content", r#"powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Content -LiteralPath '{path}' -Tail {lines} -Wait""#),
+    ("posix-tail", "tail -n {lines} -F '{path}'"),
+    ("journalctl", "journalctl -f -n {lines} -u {unit}"),
+    ("docker-logs", "docker logs -f --tail {lines} {container}"),
+];
+
+/// Upgrades a template that is an earlier version of a preset (in a
+/// snippet list or a saved tab) to the current one. Returns whether it changed.
 pub fn upgrade_template(t: &mut String) -> bool {
-    if t.as_str() == ROTATING_PS_V1
-        && let Some(s) = preset_snippets().into_iter().find(|s| s.id == ROTATING_PS)
+    if let Some((id, _)) = OLD_PRESETS.iter().find(|(_, old)| t.as_str() == *old)
+        && let Some(s) = preset_snippets().into_iter().find(|s| s.id == *id)
     {
         *t = s.template;
         return true;
@@ -204,7 +250,7 @@ pub fn preset_snippets() -> Vec<Snippet> {
         s(
             "ps-get-content",
             "PowerShell: Get-Content -Wait",
-            r#"powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Content -LiteralPath '{path}' -Tail {lines} -Wait""#,
+            r#"powershell.exe -NoLogo -NoProfile -NonInteractive -Command {script: [Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Content -LiteralPath '{path}' -Tail ([int]'{lines}') -Wait}"#,
             "Windows host (e.g. Bitvise SSH Server). Forces UTF-8 output.",
         ),
         s(
@@ -215,9 +261,9 @@ pub fn preset_snippets() -> Vec<Snippet> {
              matching {pattern} in {folder}, and switches to the next one when it appears (the tab starts over). \
              After a reconnect (e.g. the PC woke up) the tab also starts over with the last {tail} lines of the newest file.",
         ),
-        s("posix-tail", "POSIX: tail -F", "tail -n {lines} -F '{path}'", "Linux/macOS host. Follows across rotation."),
-        s("journalctl", "journalctl -f", "journalctl -f -n {lines} -u {unit}", "systemd unit logs."),
-        s("docker-logs", "docker logs -f", "docker logs -f --tail {lines} {container}", "Container output."),
+        s("posix-tail", "POSIX: tail -F", "tail -n '{lines}' -F '{path}'", "Linux/macOS host. Follows across rotation."),
+        s("journalctl", "journalctl -f", "journalctl -f -n '{lines}' -u '{unit}'", "systemd unit logs."),
+        s("docker-logs", "docker logs -f", "docker logs -f --tail '{lines}' '{container}'", "Container output."),
     ]
 }
 
@@ -277,6 +323,50 @@ impl HostsFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_cannot_break_out_of_their_quotes() {
+        let p = |k: &str, v: &str| HashMap::from([(k.to_string(), v.to_string())]);
+        // PowerShell also closes a string at typographic quotes: all are doubled.
+        let t = "powershell.exe -Command Get-Content -LiteralPath '{path}'";
+        assert_eq!(render_template(t, &p("path", "C:\\John’s logs\\a.log")), "powershell.exe -Command Get-Content -LiteralPath 'C:\\John’’s logs\\a.log'");
+        assert_eq!(render_template(t, &p("path", "a'; calc; '")), "powershell.exe -Command Get-Content -LiteralPath 'a''; calc; '''");
+        // POSIX presets quote numbers and names too.
+        let tail = preset_snippets().into_iter().find(|s| s.id == "posix-tail").unwrap();
+        let mut ps = p("path", "/var/log/a.log");
+        ps.insert("lines".into(), "10; reboot".into());
+        assert_eq!(render_template(&tail.template, &ps), "tail -n '10; reboot' -F '/var/log/a.log'");
+        // Get-Content runs as an encoded script: nothing in a value reaches the outer shell.
+        let gc = preset_snippets().into_iter().find(|s| s.id == "ps-get-content").unwrap();
+        let mut ps = p("path", "C:\\$(calc)\\\"&calc&\"\\a.log");
+        ps.insert("lines".into(), "100".into());
+        let cmd = render_template(&gc.template, &ps);
+        assert!(!cmd.contains("calc") && !cmd.contains("$("), "{cmd}");
+        assert!(render_template_readable(&gc.template, &ps).contains("-LiteralPath 'C:\\$(calc)\\\"&calc&\"\\a.log' -Tail ([int]'100')"));
+    }
+
+    #[test]
+    fn old_preset_texts_are_upgraded() {
+        for (id, old) in OLD_PRESETS {
+            let mut t = old.to_string();
+            assert!(upgrade_template(&mut t), "{id}");
+            assert_eq!(t, preset_snippets().into_iter().find(|s| s.id == id).unwrap().template);
+            assert!(!upgrade_template(&mut t), "current text stays");
+        }
+        let mut own = "tail -n {lines} -F '{path}' | grep x".to_string();
+        assert!(!upgrade_template(&mut own), "the user's own templates are left alone");
+    }
+
+    #[test]
+    fn reset_sequence_gets_the_tab_token() {
+        let rot = preset_snippets().into_iter().find(|s| s.id == ROTATING_PS).unwrap();
+        let t = bind_controls(&rot.template, "abc123").unwrap();
+        assert!(t.contains("]tailpane;abc123;reset;") && !t.contains("]tailpane;reset;"));
+        assert!(bind_controls("tail -F '{path}'", "abc123").is_none());
+        let (a, b) = (random_token(), random_token());
+        assert_eq!(a.len(), 24);
+        assert_ne!(a, b);
+    }
 
     #[test]
     fn new_presets_are_added_once_and_deleted_ones_stay_deleted() {

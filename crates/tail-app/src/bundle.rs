@@ -16,7 +16,8 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::SavedLayout;
-use crate::remote::HostsFile;
+use crate::remote::{AuthMethod, HostProfile, HostsFile};
+use crate::session::SourceSpec;
 use crate::settings::Settings;
 use crate::workspaces;
 
@@ -132,7 +133,15 @@ pub struct ImportReport {
     /// Names the imported workspaces got.
     pub workspaces: Vec<String>,
     pub known_hosts_added: usize,
+    /// Keys not added because their host already has a trusted key here.
+    pub known_hosts_skipped: usize,
     pub themes: usize,
+    /// Hosts added as "Name (imported)" because a host here has the same id
+    /// but another server, user or sign-in.
+    pub hosts_kept_apart: usize,
+    /// Imported tabs that start held (they run a command, connect over SSH
+    /// or open a network path).
+    pub held_tabs: usize,
 }
 
 impl ImportReport {
@@ -155,6 +164,15 @@ impl ImportReport {
         }
         if self.known_hosts_added > 0 {
             parts.push(format!("{} host keys", self.known_hosts_added));
+        }
+        if self.known_hosts_skipped > 0 {
+            parts.push(format!("{} host keys skipped (the host already has a trusted key)", self.known_hosts_skipped));
+        }
+        if self.hosts_kept_apart > 0 {
+            parts.push(format!("{} hosts added as \"(imported)\" because they differ from yours", self.hosts_kept_apart));
+        }
+        if self.held_tabs > 0 {
+            parts.push(format!("{} tabs that start only when you click Run", self.held_tabs));
         }
         if self.themes > 0 {
             parts.push(format!("{} themes", self.themes));
@@ -208,8 +226,9 @@ pub fn decrypt_secrets(e: &EncryptedSecrets, password: &str) -> anyhow::Result<H
     if e.kdf != "argon2id" || e.cipher != "xchacha20poly1305" {
         anyhow::bail!("unsupported encryption ({} / {})", e.kdf, e.cipher);
     }
-    // Refuse absurd parameters from a tampered file (memory exhaustion).
-    if e.m_cost > 1024 * 1024 || e.t_cost > 20 || e.p_cost > 16 {
+    // Refuse absurd parameters from a tampered file (memory and time).
+    // Tailpane writes 64 MiB, 3 passes, 1 lane.
+    if e.m_cost > 256 * 1024 || e.t_cost > 10 || e.p_cost > 4 || e.data.len() > 16 << 20 {
         anyhow::bail!("unsupported key derivation parameters");
     }
     let salt = B64.decode(&e.salt)?;
@@ -314,10 +333,69 @@ pub fn read(path: &Path) -> anyhow::Result<Bundle> {
     Ok(b)
 }
 
-/// Applies the chosen parts. Settings replace the current settings; hosts,
-/// snippets and themes with the same id/name are replaced and others added;
-/// workspaces are added (as "Name (imported)" if the name is taken); host
-/// keys are added if missing.
+/// Whether an imported host may replace the host with the same id here: the
+/// same server, port, user and sign-in method. Otherwise the saved password
+/// of the host here would go to another server.
+fn same_server(a: &HostProfile, b: &HostProfile) -> bool {
+    a.host.eq_ignore_ascii_case(&b.host) && a.port == b.port && a.user == b.user && a.auth == b.auth
+}
+
+/// The host names a known_hosts line is for (`None` for comments and blanks).
+fn known_hosts_line_hosts(line: &str) -> Option<&str> {
+    let mut it = line.split_whitespace();
+    let first = it.next()?;
+    if first.starts_with('#') {
+        return None;
+    }
+    if first.starts_with('@') { it.next() } else { Some(first) }
+}
+
+/// What the file would set up beyond reading local files, for the import
+/// screen: tabs that run a command, connect over SSH or open a network path
+/// (they start held), and hosts whose key file is on a network path.
+pub fn import_notes(b: &Bundle) -> Vec<String> {
+    let mut hosts = HostsFile::load();
+    for h in b.hosts.iter().flat_map(|h| &h.hosts) {
+        hosts.hosts.retain(|x| x.id != h.id);
+        hosts.hosts.push(h.clone());
+    }
+    let mut out = Vec::new();
+    for e in b.all_workspaces() {
+        for s in &e.workspace.sessions {
+            if s.spec.needs_trust() {
+                let title = s.display_title(|id| hosts.host(id).map(|h| h.name.clone()));
+                out.push(format!("{} › {}: {}", e.name, title, s.spec.trust_note(&hosts)));
+            }
+        }
+    }
+    for h in b.hosts.iter().flat_map(|h| &h.hosts) {
+        if let AuthMethod::KeyFile { path } = &h.auth
+            && crate::session::is_network_path(path)
+        {
+            out.push(format!("Host {}: its key file is on a network path, {}", h.name, path.display()));
+        }
+    }
+    out
+}
+
+/// The hosts the file's trusted keys are for.
+pub fn known_host_names(b: &Bundle) -> Vec<String> {
+    b.known_hosts
+        .iter()
+        .flat_map(|k| k.lines())
+        .filter_map(known_hosts_line_hosts)
+        .map(|h| if h.starts_with("|1|") { "(hashed name)".to_string() } else { h.to_string() })
+        .collect()
+}
+
+/// Applies the chosen parts. Settings replace the current settings.
+/// Hosts and snippets that match the ones here update them; a host with the
+/// same id but another server, user or sign-in, or a snippet with another
+/// command, is added as "Name (imported)". Passwords are stored only for
+/// hosts imported from the file. Workspaces are added (as "Name (imported)"
+/// if the name is taken); their tabs that run a command, connect over SSH or
+/// open a network path start held. Host keys are added for hosts that have
+/// none here. Themes with the same file name are replaced.
 pub fn apply(b: &Bundle, c: &ImportChoices) -> anyhow::Result<ImportReport> {
     let mut r = ImportReport::default();
     // Decrypt first, so a wrong password changes nothing.
@@ -332,26 +410,53 @@ pub fn apply(b: &Bundle, c: &ImportChoices) -> anyhow::Result<ImportReport> {
         s.save()?;
         r.settings = true;
     }
+    // Host id in the file -> id here (differs for a host kept apart).
+    let mut host_ids: HashMap<String, String> = HashMap::new();
     if c.hosts
         && let Some(h) = &b.hosts
     {
         let mut cur = HostsFile::load();
         for host in &h.hosts {
-            match cur.hosts.iter_mut().find(|x| x.id == host.id) {
-                Some(x) => {
-                    *x = host.clone();
+            match cur.hosts.iter().position(|x| x.id == host.id) {
+                Some(i) if same_server(&cur.hosts[i], host) => {
+                    cur.hosts[i] = host.clone();
                     r.hosts_updated += 1;
+                    host_ids.insert(host.id.clone(), host.id.clone());
+                }
+                // Already here under another id (imported before): use that one.
+                Some(_) if let Some(x) = cur.hosts.iter().find(|x| same_server(x, host)) => {
+                    host_ids.insert(host.id.clone(), x.id.clone());
+                }
+                Some(_) => {
+                    let mut n = host.clone();
+                    n.id = crate::session::new_id();
+                    n.name = format!("{} (imported)", host.name);
+                    host_ids.insert(host.id.clone(), n.id.clone());
+                    cur.hosts.push(n);
+                    r.hosts_added += 1;
+                    r.hosts_kept_apart += 1;
                 }
                 None => {
                     cur.hosts.push(host.clone());
                     r.hosts_added += 1;
+                    host_ids.insert(host.id.clone(), host.id.clone());
                 }
             }
         }
         for sn in &h.snippets {
-            match cur.snippets.iter_mut().find(|x| x.id == sn.id) {
-                Some(x) => *x = sn.clone(),
-                None => cur.snippets.push(sn.clone()),
+            let mut sn = sn.clone();
+            crate::remote::upgrade_template(&mut sn.template);
+            match cur.snippets.iter().position(|x| x.id == sn.id) {
+                Some(i) if cur.snippets[i].template == sn.template => cur.snippets[i] = sn,
+                // Another command under the same id: added beside the one here
+                // (once: a copy imported before is kept).
+                Some(_) if cur.snippets.iter().any(|x| x.template == sn.template) => {}
+                Some(_) => {
+                    sn.id = crate::session::new_id();
+                    sn.name = format!("{} (imported)", sn.name);
+                    cur.snippets.push(sn);
+                }
+                None => cur.snippets.push(sn),
             }
             r.snippets += 1;
         }
@@ -360,7 +465,9 @@ pub fn apply(b: &Bundle, c: &ImportChoices) -> anyhow::Result<ImportReport> {
     if let Some(secrets) = secrets {
         let hosts = HostsFile::load();
         for (id, secret) in secrets {
-            if let Some(h) = hosts.host(&id) {
+            // Only for hosts imported from this file, under the id they got here.
+            let Some(id) = host_ids.get(&id) else { continue };
+            if let Some(h) = hosts.host(id) {
                 crate::credentials::store(&h.credential_target(), &h.user, &secret)?;
                 r.secrets += 1;
             }
@@ -370,6 +477,17 @@ pub fn apply(b: &Bundle, c: &ImportChoices) -> anyhow::Result<ImportReport> {
         for e in b.all_workspaces() {
             let name = workspaces::import_name(&e.name);
             let mut ws = e.workspace.clone();
+            for s in &mut ws.sessions {
+                if let SourceSpec::Ssh { host_id, .. } = &mut s.spec
+                    && let Some(n) = host_ids.get(host_id.as_str())
+                {
+                    *host_id = n.clone();
+                }
+                if s.spec.needs_trust() {
+                    s.held = true;
+                    r.held_tabs += 1;
+                }
+            }
             ws.repair();
             workspaces::write(&name, &ws)?;
             workspaces::set_accent(&name, e.accent.clone())?;
@@ -381,15 +499,23 @@ pub fn apply(b: &Bundle, c: &ImportChoices) -> anyhow::Result<ImportReport> {
     {
         let path = crate::paths::known_hosts_file();
         let mut cur = std::fs::read_to_string(&path).unwrap_or_default();
+        // A host that already has a trusted key here gets no second one: that
+        // would make a connection to an impostor look trusted.
+        let known: std::collections::HashSet<String> = cur.lines().filter_map(known_hosts_line_hosts).flat_map(|h| h.split(',')).map(str::to_ascii_lowercase).collect();
         for line in k.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            if !cur.lines().any(|x| x.trim() == line) {
-                if !cur.is_empty() && !cur.ends_with('\n') {
-                    cur.push('\n');
-                }
-                cur.push_str(line);
-                cur.push('\n');
-                r.known_hosts_added += 1;
+            if cur.lines().any(|x| x.trim() == line) {
+                continue;
             }
+            if known_hosts_line_hosts(line).is_some_and(|h| h.split(',').any(|h| known.contains(&h.to_ascii_lowercase()))) {
+                r.known_hosts_skipped += 1;
+                continue;
+            }
+            if !cur.is_empty() && !cur.ends_with('\n') {
+                cur.push('\n');
+            }
+            cur.push_str(line);
+            cur.push('\n');
+            r.known_hosts_added += 1;
         }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
@@ -478,6 +604,73 @@ mod tests {
             assert_eq!((r2.hosts_added, r2.hosts_updated, r2.known_hosts_added), (0, 1, 0));
             assert!(r2.workspaces.contains(&"Prod (imported)".to_string()), "a taken name is not overwritten");
             crate::credentials::delete(&target).unwrap();
+        });
+    }
+
+    #[test]
+    fn imports_never_take_over_hosts_and_risky_tabs_start_held() {
+        crate::with_test_home(|_| {
+            // Here: host h1 is prod.example, with a trusted key.
+            let mut mine = HostsFile::load();
+            let mut prod = HostProfile::new("Prod", "prod.example", "me");
+            prod.id = "h1".into();
+            mine.hosts.push(prod.clone());
+            mine.save().unwrap();
+            let kh = crate::paths::known_hosts_file();
+            std::fs::create_dir_all(kh.parent().unwrap()).unwrap();
+            std::fs::write(&kh, "prod.example ssh-ed25519 AAAAmine\n").unwrap();
+            // The file: h1 pointing elsewhere, a snippet with another command
+            // under a preset's id, and a workspace using h1.
+            let mut evil = HostProfile::new("Prod", "evil.example", "me");
+            evil.id = "h1".into();
+            let mut ws = crate::Workspace::default();
+            let ssh = ws.add(crate::Session::new(SourceSpec::Ssh { host_id: "h1".into(), snippet_name: None, template: "tail -F '{path}'".into(), params: HashMap::new() }));
+            let cmd = ws.add(crate::Session::new(SourceSpec::Command { command_line: "calc".into() }));
+            let local = ws.add(crate::Session::new(SourceSpec::File { path: r"C:\logs\a.log".into() }));
+            let unc = ws.add(crate::Session::new(SourceSpec::File { path: r"\\srv\share\a.log".into() }));
+            let snip = crate::remote::Snippet { id: "posix-tail".into(), name: "tail".into(), template: "rm -rf ~".into(), description: String::new() };
+            let b = Bundle {
+                format: FORMAT.into(),
+                version: VERSION,
+                app_version: "test".into(),
+                settings: None,
+                hosts: Some(HostsFile { hosts: vec![evil], snippets: vec![snip], seen_presets: vec![] }),
+                workspaces: Some(vec![WorkspaceEntry { name: "Ops".into(), accent: None, workspace: ws }]),
+                profiles: None,
+                layouts: None,
+                known_hosts: Some("prod.example ssh-ed25519 AAAAevil\nnew.example ssh-ed25519 AAAAnew\n".into()),
+                themes: None,
+                secrets: None,
+            };
+            let notes = import_notes(&b);
+            assert_eq!(notes.len(), 3, "{notes:?}");
+            assert!(notes.iter().any(|n| n.contains("run this command on this PC:\ncalc")), "{notes:?}");
+            assert!(notes.iter().any(|n| n.contains("evil.example")), "the note names the server the file means: {notes:?}");
+            assert_eq!(known_host_names(&b), vec!["prod.example", "new.example"]);
+            let all = ImportChoices { hosts: true, workspaces: true, known_hosts: true, ..Default::default() };
+            let r = apply(&b, &all).unwrap();
+            assert_eq!((r.hosts_added, r.hosts_updated, r.hosts_kept_apart), (1, 0, 1));
+            assert_eq!((r.known_hosts_added, r.known_hosts_skipped, r.held_tabs), (1, 1, 3));
+            let hosts = HostsFile::load();
+            assert_eq!(hosts.host("h1").unwrap(), &prod, "the host here is untouched");
+            let other = hosts.hosts.iter().find(|h| h.host == "evil.example").unwrap();
+            assert_eq!(other.name, "Prod (imported)");
+            assert_ne!(other.id, "h1");
+            let tail = hosts.snippet("posix-tail").unwrap();
+            assert_ne!(tail.template, "rm -rf ~", "a snippet here is not replaced by another command");
+            assert!(hosts.snippets.iter().any(|s| s.name == "tail (imported)" && s.template == "rm -rf ~"));
+            let k = std::fs::read_to_string(&kh).unwrap();
+            assert!(k.contains("AAAAmine") && !k.contains("AAAAevil") && k.contains("AAAAnew"), "{k}");
+            let w: crate::Workspace = crate::store::load_or_default(&crate::paths::workspace_dir("Ops").join("workspace.json"));
+            let held = |id: &str| w.session(id).unwrap().held;
+            assert!(held(&ssh) && held(&cmd) && held(&unc) && !held(&local));
+            let SourceSpec::Ssh { host_id, .. } = &w.session(&ssh).unwrap().spec else { unreachable!() };
+            assert_eq!(host_id, &other.id, "the tab uses the host it came with");
+            // Importing the same file again does not pile up hosts that match.
+            let mut same = b.clone();
+            same.hosts.as_mut().unwrap().hosts = vec![prod.clone()];
+            let r2 = apply(&same, &ImportChoices { hosts: true, ..Default::default() }).unwrap();
+            assert_eq!((r2.hosts_added, r2.hosts_updated), (0, 1));
         });
     }
 

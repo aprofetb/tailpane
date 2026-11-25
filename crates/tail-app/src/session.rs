@@ -38,6 +38,45 @@ impl SourceSpec {
     pub fn is_remote(&self) -> bool {
         matches!(self, SourceSpec::Ssh { .. })
     }
+
+    /// Whether opening this source does more than read a local file: runs a
+    /// command, connects over SSH, or opens a network path (Windows then
+    /// signs in to that server). Tabs like this start held when imported.
+    pub fn needs_trust(&self) -> bool {
+        match self {
+            SourceSpec::File { path } => is_network_path(path),
+            SourceSpec::Rotating { folder, .. } => is_network_path(folder),
+            SourceSpec::Ssh { .. } | SourceSpec::Command { .. } => true,
+        }
+    }
+
+    /// What opening this source does, for the user to check before it runs
+    /// (completes "Starting it will: ...").
+    pub fn trust_note(&self, hosts: &crate::remote::HostsFile) -> String {
+        match self {
+            SourceSpec::File { path } => format!("open the network path {}", path.display()),
+            SourceSpec::Rotating { folder, pattern } => format!("open the network folder {} (files matching {pattern})", folder.display()),
+            SourceSpec::Command { command_line } => format!("run this command on this PC:\n{command_line}"),
+            SourceSpec::Ssh { host_id, template, params, .. } => {
+                let target = match hosts.host(host_id) {
+                    Some(h) => format!("{} ({}@{}:{})", h.name, h.user, h.host, h.port),
+                    None => "a host that is not set up here".to_string(),
+                };
+                format!("connect to {target} and run:\n{}", crate::remote::render_template_readable(template, params))
+            }
+        }
+    }
+}
+
+/// A path Windows reaches over the network (`\\server\share\...`): any
+/// `\\` path except a local drive written as `\\?\C:\...`.
+pub fn is_network_path(p: &std::path::Path) -> bool {
+    let s = p.to_string_lossy().replace('/', "\\");
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        return !(b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':');
+    }
+    s.starts_with(r"\\")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,6 +107,11 @@ pub struct Session {
     /// theme's accent colors), so related logs can be told apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// An imported tab that runs a command, connects over SSH or opens a
+    /// network path: it does not start until the user has seen what it does
+    /// and clicked Run (see [`SourceSpec::needs_trust`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// A line filter as the user set it: what to show, what to hide, and how
@@ -135,7 +179,7 @@ fn yes() -> bool {
 
 impl Session {
     pub fn new(spec: SourceSpec) -> Session {
-        Session { id: new_id(), spec, title: None, encoding: None, follow: true, filter: None, wrap: None, zoom: 1.0, original_lines: false, color: None }
+        Session { id: new_id(), spec, title: None, encoding: None, follow: true, filter: None, wrap: None, zoom: 1.0, original_lines: false, color: None, held: false }
     }
 
     /// Tab title: the custom title, the file name, or the snippet/command.
@@ -400,6 +444,27 @@ mod tests {
         w.sessions.clear();
         w.repair();
         assert!(w.pips.is_empty());
+    }
+
+    #[test]
+    fn network_paths_and_what_needs_trust() {
+        use std::path::Path;
+        assert!(is_network_path(Path::new(r"\\srv\share\a.log")));
+        assert!(is_network_path(Path::new("//srv/share/a.log")));
+        assert!(is_network_path(Path::new(r"\\?\UNC\srv\share\a.log")));
+        assert!(!is_network_path(Path::new(r"\\?\C:\logs\a.log")));
+        assert!(!is_network_path(Path::new(r"C:\logs\a.log")));
+        assert!(!is_network_path(Path::new(r"Z:\logs\a.log")));
+        assert!(!SourceSpec::File { path: r"C:\a.log".into() }.needs_trust());
+        assert!(SourceSpec::File { path: r"\\srv\s\a.log".into() }.needs_trust());
+        assert!(SourceSpec::Rotating { folder: r"\\srv\s".into(), pattern: "*.log".into() }.needs_trust());
+        assert!(SourceSpec::Command { command_line: "x".into() }.needs_trust());
+        // Held is saved only when set; old files load as not held.
+        let mut s = Session::new(SourceSpec::Command { command_line: "x".into() });
+        assert!(!serde_json::to_string(&s).unwrap().contains("held"));
+        s.held = true;
+        let back: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(back.held);
     }
 
     #[test]

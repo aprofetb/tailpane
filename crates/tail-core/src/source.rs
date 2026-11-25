@@ -61,6 +61,8 @@ pub enum Status {
     Connecting,
     Reconnecting { attempt: u32, error: String },
     Disconnected(String),
+    /// Not started on purpose (an imported tab waiting for the user to click Run).
+    Held,
     /// Stream finished (process exited / channel closed for good).
     Ended(String),
 }
@@ -76,6 +78,7 @@ impl Status {
             Status::Reconnecting { attempt, error } => format!("reconnecting (attempt {attempt}): {error}"),
             Status::Disconnected(e) => format!("disconnected: {e}"),
             Status::Ended(e) => format!("ended: {e}"),
+            Status::Held => "not started (imported)".into(),
         }
     }
     pub fn is_problem(&self) -> bool {
@@ -917,11 +920,16 @@ struct SpoolState {
     generation: u32,
     /// Start of a control sequence cut off at the end of the last write.
     carry: Vec<u8>,
+    /// Prefix of the control sequences this stream obeys (`None`: none,
+    /// everything is text). Set by [`StreamWriter::enable_controls`].
+    control: Option<Vec<u8>>,
 }
 
-/// In-band control sequence a stream can print: `ESC ] tailpane;reset;NAME BEL`
+/// In-band control sequence a stream can print: `ESC ] tailpane;TOKEN;reset;NAME BEL`
 /// clears the tab and starts over (NAME, optional, is shown in a marker line).
-/// Used by rotating-log scripts when they move to the next file.
+/// Used by rotating-log scripts when they move to the next file. Only streams
+/// given a TOKEN with [`StreamWriter::enable_controls`] obey it, and only with
+/// that token, so a log line cannot clear the tab.
 pub const CONTROL_PREFIX: &[u8] = b"\x1b]tailpane;";
 const CONTROL_MAX: usize = 1024;
 
@@ -932,15 +940,15 @@ enum Piece {
 
 /// Splits stream output into data and control sequences. `carry` holds an
 /// incomplete sequence (or the start of one) for the next call.
-fn split_controls(carry: &mut Vec<u8>, data: &[u8]) -> Vec<Piece> {
+fn split_controls(prefix: &[u8], carry: &mut Vec<u8>, data: &[u8]) -> Vec<Piece> {
     let mut buf = std::mem::take(carry);
     buf.extend_from_slice(data);
     let mut out = Vec::new();
     let mut rest: &[u8] = &buf;
     loop {
-        let Some(i) = rest.windows(CONTROL_PREFIX.len()).position(|w| w == CONTROL_PREFIX) else {
+        let Some(i) = rest.windows(prefix.len()).position(|w| w == prefix) else {
             // Keep a possible start of a sequence for the next write.
-            let keep = (1..CONTROL_PREFIX.len()).rev().find(|&k| rest.ends_with(&CONTROL_PREFIX[..k])).unwrap_or(0);
+            let keep = (1..prefix.len()).rev().find(|&k| rest.ends_with(&prefix[..k])).unwrap_or(0);
             let (data, tail) = rest.split_at(rest.len() - keep);
             if !data.is_empty() {
                 out.push(Piece::Data(data.to_vec()));
@@ -951,7 +959,7 @@ fn split_controls(carry: &mut Vec<u8>, data: &[u8]) -> Vec<Piece> {
         if i > 0 {
             out.push(Piece::Data(rest[..i].to_vec()));
         }
-        let body = &rest[i + CONTROL_PREFIX.len()..];
+        let body = &rest[i + prefix.len()..];
         let Some(end) = body.iter().position(|&b| b == 0x07) else {
             if body.len() > CONTROL_MAX {
                 // Not one of ours after all: pass it on as text.
@@ -982,20 +990,31 @@ impl StreamWriter {
     pub(crate) fn create(source: Arc<LogSource>, path: PathBuf) -> io::Result<Self> {
         let file = create_spool(&path)?;
         source.attach_spool(&path)?;
-        Ok(StreamWriter { source, state: Mutex::new(SpoolState { file, path, size: 0, mid_line: false, generation: 0, carry: Vec::new() }) })
+        Ok(StreamWriter { source, state: Mutex::new(SpoolState { file, path, size: 0, mid_line: false, generation: 0, carry: Vec::new(), control: None }) })
     }
 
     pub fn source(&self) -> &Arc<LogSource> {
         &self.source
     }
 
+    /// Makes this stream obey control sequences carrying `token` (see
+    /// [`CONTROL_PREFIX`]). Without it, all output is text.
+    pub fn enable_controls(&self, token: &str) {
+        let mut p = CONTROL_PREFIX.to_vec();
+        p.extend_from_slice(token.as_bytes());
+        p.push(b';');
+        self.state.lock().control = Some(p);
+    }
+
     /// Appends output. Control sequences in it (see [`CONTROL_PREFIX`]) are
-    /// carried out instead of shown.
+    /// carried out instead of shown, if the stream obeys them.
     pub fn append(&self, data: &[u8]) -> io::Result<()> {
         if data.is_empty() {
             return Ok(());
         }
-        let pieces = split_controls(&mut self.state.lock().carry, data);
+        let prefix = self.state.lock().control.clone();
+        let Some(prefix) = prefix else { return self.append_raw(data) };
+        let pieces = split_controls(&prefix, &mut self.state.lock().carry, data);
         for p in pieces {
             match p {
                 Piece::Data(d) => self.append_raw(&d)?,

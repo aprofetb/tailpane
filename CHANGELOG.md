@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+Security:
+
+- Importing a `.tailpane` file made by someone else no longer runs, connects or opens anything without
+  asking:
+  - Imported tabs that run a command, connect over SSH or open a network path (`\\server\share`)
+    no longer start when their workspace opens. Each shows what it would do and a Run button
+    (Edit… in the tab menu also starts it). The import screen lists these tabs before you import.
+  - An imported host with the same id as one of yours but another server, user or sign-in is added
+    as "Name (imported)" instead of replacing yours, so your saved password never goes to another
+    server. The same for a snippet with another command. Passwords in the file are only stored for
+    the hosts imported with it.
+  - Trusted host keys from the file are listed before importing, and a key is not added for a host
+    that already has one here.
+  - Encrypted files that ask for absurd key-derivation work are refused (they could freeze the app).
+- A host already trusted with one kind of key that now offers another kind gets a clear warning
+  ("New kind of host key") instead of the first-connection question.
+- SSH snippets: placeholder values can no longer break out of their quotes. PowerShell's typographic
+  quotes (’ ‘) are escaped too, the Get-Content preset runs as an encoded script, and the POSIX
+  presets quote `{lines}`, `{unit}` and `{container}`. Saved tabs and snippets that use the old preset
+  text are updated.
+- The rotating-log reset sequence only works with a token unique to the tab, so a line in a log can no
+  longer clear the tab. Other streams (commands, `tail -F`) no longer react to it at all.
+- Workspace names like CON or NUL (reserved by Windows) get a safe folder name.
+
 New:
 
 - Tab colors: right-click a tab or a pane header › Color (None, Blue, Cyan, Green, Yellow, Red,
@@ -33,6 +57,7 @@ New:
 
 Fixes:
 
+- Interface text uses US spelling (Color, Behavior).
 - A filter in a pane whose log is not growing showed "scanning 0%" and no lines until the mouse moved
   over the pane (e.g. filters restored at start): the pane now redraws while its filter scans.
 - Settings rows with many choices (Theme, Interface scale) wrap onto a second line in a narrow window

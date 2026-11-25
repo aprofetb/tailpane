@@ -303,15 +303,24 @@ pub fn host_key_prompt(req: HostKeyRequest, window: &mut Window, cx: &mut Contex
         let theme = cx.theme();
         let (a_ok, a_no, a_close) = (answer.clone(), answer.clone(), answer.clone());
         let changed = status == HostKeyStatus::Changed;
+        let other = status == HostKeyStatus::OtherType;
         let body = v_flex()
             .gap_2()
-            .child(if changed {
+            .child(if other {
+                div().text_color(theme.warning).child(format!("{host}:{port} is already trusted with another kind of key, and now offers this one. That happens when the server's SSH setup was changed, but it can also mean someone is intercepting the connection. Trust it only if you expected the change, after checking the fingerprint with the server's administrator."))
+            } else if changed {
                 div().text_color(theme.danger).child(format!("WARNING: the host key of {host}:{port} has CHANGED. This can mean someone is intercepting the connection. Tailpane will not connect. If the server was reinstalled on purpose, remove its line from the known_hosts file in %APPDATA%\\Tailpane and connect again."))
             } else {
                 div().child(format!("First connection to {host}:{port}. Check that this fingerprint matches the server before trusting it."))
             })
             .child(div().font_family("Cascadia Mono").text_sm().p_2().rounded(px(4.)).bg(theme.muted).child(format!("{alg}\n{fp}")));
-        let d = d.title(if changed { "Host key changed" } else { "Trust this host?" }).w(px(560.)).child(body).on_close(move |_, _, _| a_close(false));
+        let d = d.title(if changed {
+            "Host key changed"
+        } else if other {
+            "New kind of host key"
+        } else {
+            "Trust this host?"
+        }).w(px(560.)).child(body).on_close(move |_, _, _| a_close(false));
         if changed {
             d.footer(h_flex().w_full().justify_end().child(Button::new("hk-close").primary().label("Close").on_click(move |_, window, cx| {
                 a_no(false);
