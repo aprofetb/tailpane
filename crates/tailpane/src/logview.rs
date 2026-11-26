@@ -1461,31 +1461,41 @@ impl Render for LogView {
         let held_panel = self.held.clone().map(|what| {
             let t = cx.theme();
             let (warn, bg, fg, muted_fg, muted_bg, ui_font) = (t.warning, t.background, t.foreground, t.muted_foreground, t.muted, t.font_family.clone());
-            v_flex()
-                .absolute()
-                .top(px(12.))
-                .left(px(12.))
-                .right(px(24.))
-                .gap_2()
-                .p_3()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(warn)
-                .bg(bg)
-                .font_family(ui_font)
-                .text_sm()
-                .line_height(relative(1.4))
-                .text_color(fg)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Imported tab, not started"))
-                .child(div().text_color(muted_fg).child("This tab came from an imported .tailpane file. Starting it will:"))
-                .child(div().font_family(mono.clone()).p_2().rounded(px(4.)).bg(muted_bg).child(what))
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .items_center()
-                        .child(Button::new("run-held").primary().small().label("Run").on_click(cx.listener(|_, _, _, cx| cx.emit(LogViewEvent::RunHeld))))
-                        .child(div().text_xs().text_color(muted_fg).child("To change it first: right-click the tab › Edit…")),
-                )
+            // Sized with the pane's zoom, like the log text.
+            let z = self.zoom;
+            let sz = |v: f32| px((v * z).max(4.0));
+            let run = Button::new("run-held").primary().label("Run").on_click(cx.listener(|_, _, _, cx| cx.emit(LogViewEvent::RunHeld)));
+            let run = match z {
+                z if z < 0.8 => run.xsmall(),
+                z if z < 1.3 => run.small(),
+                z if z < 1.8 => run,
+                _ => run.large(),
+            };
+            // Scrolls when the pane is too small to show it all, so Run stays reachable.
+            div().id("held-scroll").absolute().top(px(12.)).left(px(12.)).right(px(24.)).bottom(px(12.)).overflow_y_scroll().child(
+                v_flex()
+                    .gap(sz(8.))
+                    .p(sz(12.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(warn)
+                    .bg(bg)
+                    .font_family(ui_font)
+                    .text_size(sz(14.))
+                    .line_height(relative(1.4))
+                    .text_color(fg)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Imported tab, not started"))
+                    .child(div().text_color(muted_fg).child("This tab came from an imported .tailpane file. Starting it will:"))
+                    .child(div().font_family(mono.clone()).text_size(px(font_size)).p(sz(8.)).rounded(px(4.)).bg(muted_bg).child(what))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap(sz(12.))
+                            .items_center()
+                            .child(run)
+                            .child(div().flex_1().min_w(sz(120.)).text_size(sz(12.)).text_color(muted_fg).child("To change it first: right-click the tab › Edit…")),
+                    ),
+            )
         });
         let empty_note = (rows_total == 0 && !preview && self.held.is_none()).then(|| {
             if self.is_filtered() {

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Fixes:
+
+- The "Imported tab, not started" panel now follows the pane's zoom, and scrolls when the pane is
+  too small to show it all, so Run can always be reached.
+
 ## 0.7.0 (2026-11-25)
 
 Security:
