@@ -76,6 +76,8 @@ jobs:
           $body += ""
           $body += "Download ``$name.zip`` (or the single exe), unzip, and run ``tailpane.exe``: nothing to install."
           $body += "Windows may show a SmartScreen warning because the exe is not signed yet: More info > Run anyway."
+          $body += ""
+          $body += "Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See the [code signing policy](https://github.com/aprofetb/tailpane#code-signing-policy)."
           $body | Set-Content release-notes.md
           "name=$name" >> $env:GITHUB_OUTPUT
 

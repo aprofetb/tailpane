@@ -6,7 +6,7 @@ over SSH, light on CPU and memory. One small exe, nothing to install.
 ![Tailpane with four logs in a grid, colored tabs and an error filter](docs/screenshot.png)
 
 **Download:** the latest zip or exe from [Releases](https://github.com/aprofetb/tailpane/releases)
-(Windows 11, x64). See [Run](#run).
+(Windows 11, x64). See [Run](#run) and the [code signing policy](#code-signing-policy).
 
 
 - One tab per log, in a global tab list on top or as a vertical list on the left (Ctrl+Shift+B).
@@ -359,6 +359,23 @@ The icon is drawn by `scripts/make_icon.py` (Pillow) into `crates/tailpane/asset
 Measurement scripts: `scripts/acceptance.ps1` (S1–S4, S7), `scripts/tail-cpu.ps1`,
 `scripts/measure.ps1`. Results: `docs/acceptance-results.md`. Set `TAILPANE_TRACE=1` to log startup
 timing and render counts to `%TEMP%\tailpane-startup.txt`.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
+[SignPath Foundation](https://signpath.org/).
+
+Signing is being set up: releases up to 0.7.0 are not signed yet.
+
+- Committers and reviewers: [aprofetb](https://github.com/aprofetb)
+- Approvers (each signed release is approved by hand): [aprofetb](https://github.com/aprofetb)
+
+Signed files are built from this repository by GitHub Actions
+([release workflow](.github/workflows/release.yml)).
+
+Privacy: this program will not transfer any information to other networked systems unless
+specifically requested by the user or the person installing or operating it. Tailpane only connects
+to the SSH servers you add, and has no telemetry or update check.
 
 ## Contributing
 
