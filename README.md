@@ -365,7 +365,7 @@ timing and render counts to `%TEMP%\tailpane-startup.txt`.
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
 [SignPath Foundation](https://signpath.org/).
 
-Signing is being set up: releases up to 0.7.0 are not signed yet.
+Signing is being set up: current releases are not signed yet.
 
 - Committers and reviewers: [aprofetb](https://github.com/aprofetb)
 - Approvers (each signed release is approved by hand): [aprofetb](https://github.com/aprofetb)
