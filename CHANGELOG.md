@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Security:
+
+- Updated the RSA library used for SSH connections to address CVE-2023-49092.
+
 ## 0.7.1 (2026-12-01)
 
 Fixes:
