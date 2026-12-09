@@ -398,6 +398,7 @@ impl Render for SettingsView {
             "Behavior" => {
                 v_flex()
                     .child(row("Follow new lines when opening", Some("Scroll stays at the end until you scroll up."), check("follow", s.follow_on_open, |s, v| s.follow_on_open = v), cx))
+                    .child(row("Copy on select", Some("Text selected with the mouse is copied when you release the button, without Ctrl+C."), check("copy-on-select", s.copy_on_select, |s, v| s.copy_on_select = v), cx))
                     .child(row("Recent files kept", None, div().w(px(90.)).child(Input::new(&self.recent_limit).small()), cx))
                     .child(row("Clear recent files", None, Button::new("clear-recent").small().outline().label("Clear").on_click(|_, _, cx| update_settings(cx, |s| s.recent_files.clear())), cx))
                     .child(row("Keep window on top", Some("Stay above other apps (title bar pin, Ctrl+Shift+A)."), check("ontop", s.always_on_top, |s, v| s.always_on_top = v), cx))

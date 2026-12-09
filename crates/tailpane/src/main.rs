@@ -4,6 +4,7 @@
 mod actions;
 mod app;
 mod backup_view;
+mod clipboard;
 mod dialogs;
 mod highlight;
 mod info;

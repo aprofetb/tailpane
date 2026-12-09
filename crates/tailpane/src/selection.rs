@@ -83,16 +83,6 @@ impl Selection {
     }
 }
 
-/// Builds clipboard text from `(line, displayed_text)` pairs in order.
-pub fn copy_text<'a>(sel: &Selection, lines: impl IntoIterator<Item = (u64, &'a str)>) -> String {
-    let mut out: Vec<String> = Vec::new();
-    for (n, text) in lines {
-        if let Some(piece) = sel.extract(n, text) {
-            out.push(piece);
-        }
-    }
-    out.join("\r\n")
-}
 
 /// Column range of the word under `col` (letters, digits, `_`, `.`, `-`, `/`, `:`
 /// count as word characters so paths, ids and timestamps select whole).
@@ -120,6 +110,18 @@ pub fn word_at(text: &str, col: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clipboard text from `(line, displayed_text)` pairs, as Copy builds it
+    /// (`SaveJob::text`).
+    fn copy_text<'a>(sel: &Selection, lines: impl IntoIterator<Item = (u64, &'a str)>) -> String {
+        let mut out: Vec<String> = Vec::new();
+        for (n, text) in lines {
+            if let Some(piece) = sel.extract(n, text) {
+                out.push(piece);
+            }
+        }
+        out.join("\r\n")
+    }
 
     fn p(line: u64, col: usize) -> Pos {
         Pos { line, col }

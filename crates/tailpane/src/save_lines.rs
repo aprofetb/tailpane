@@ -1,7 +1,8 @@
 //! Writing lines of a log view to a file ("Save selection to file…",
-//! "Save shown lines to file…"). The lines are chosen on the UI thread and
-//! written on a background thread, a block at a time, so a large log neither
-//! freezes the window nor is held in memory.
+//! "Save shown lines to file…") or to clipboard text (Copy). The lines are
+//! chosen on the UI thread and read on a background thread, a block at a
+//! time, so a large log neither freezes the window nor (when saving) is held
+//! in memory.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
@@ -76,8 +77,32 @@ impl SaveJob {
             return Err(io::Error::other("that is the log itself; choose another file"));
         }
         let mut out = BufWriter::with_capacity(1 << 16, File::create(path)?);
+        let written = self.emit(&mut out, &|| false)?;
+        out.flush()?;
+        Ok(written)
+    }
+
+    /// The lines as clipboard text: joined by CR LF, no line end after the last.
+    /// Stops with an `Interrupted` error as soon as `cancelled` returns true
+    /// (checked between blocks), so a copy nobody wants any more frees its text.
+    /// Calls `on_text` once, at the first character that is not a line break.
+    pub fn text(&self, cancelled: &dyn Fn() -> bool, on_text: &dyn Fn()) -> io::Result<String> {
+        let mut out = TextBuf { buf: Vec::new(), on_text: Some(on_text) };
+        self.emit(&mut out, cancelled)?;
+        let mut buf = out.buf;
+        if buf.ends_with(b"\r\n") {
+            buf.truncate(buf.len() - 2);
+        }
+        String::from_utf8(buf).map_err(io::Error::other)
+    }
+
+    /// Writes each line followed by CR LF to `out`; returns the line count.
+    fn emit(&self, out: &mut impl io::Write, cancelled: &dyn Fn() -> bool) -> io::Result<u64> {
         let mut written = 0u64;
         for (first, count) in self.runs() {
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let snap = self.source.snapshot();
             if snap.reset_epoch != self.epoch {
                 out.flush()?;
@@ -107,8 +132,30 @@ impl SaveJob {
                 written += 1;
             }
         }
-        out.flush()?;
         Ok(written)
+    }
+}
+
+/// Collects clipboard text, telling `on_text` when the first character that
+/// is not a line break arrives.
+struct TextBuf<'a> {
+    buf: Vec<u8>,
+    on_text: Option<&'a dyn Fn()>,
+}
+
+impl io::Write for TextBuf<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.iter().any(|b| !matches!(b, b'\r' | b'\n'))
+            && let Some(on_text) = self.on_text.take()
+        {
+            on_text();
+        }
+        self.buf.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -229,6 +276,38 @@ mod tests {
         assert_eq!(job(&s, Rows::Range(1, 4), Some((sel, 4))).write(&out).unwrap(), 3);
         // Tabs are expanded as displayed ("line 2" + 2 spaces to the next stop).
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "1  end\r\nline 2  end\r\nline\r\n");
+    }
+
+    #[test]
+    fn clipboard_text_has_no_line_end_after_the_last_line() {
+        let (_dir, _eng, s) = source(5);
+        assert_eq!(job(&s, Rows::Range(1, 4), None).text(&|| false, &|| ()).unwrap(), "line 1\tend\r\nline 2\tend\r\nline 3\tend");
+        let sel = Selection::Text { anchor: Pos { line: 1, col: 5 }, head: Pos { line: 3, col: 4 }, rect: false };
+        assert_eq!(job(&s, Rows::Range(1, 4), Some((sel, 4))).text(&|| false, &|| ()).unwrap(), "1  end\r\nline 2  end\r\nline");
+        // A rectangle past the line ends: one empty piece per line.
+        let rect = Selection::Text { anchor: Pos { line: 0, col: 50 }, head: Pos { line: 1, col: 60 }, rect: true };
+        assert_eq!(job(&s, Rows::Range(0, 2), Some((rect, 4))).text(&|| false, &|| ()).unwrap(), "\r\n");
+        assert_eq!(job(&s, Rows::List(vec![]), None).text(&|| false, &|| ()).unwrap(), "");
+        // Only a selection with text in it reports text.
+        let found = std::cell::Cell::new(0);
+        job(&s, Rows::Range(0, 2), Some((rect, 4))).text(&|| false, &|| found.set(found.get() + 1)).unwrap();
+        assert_eq!(found.get(), 0);
+        job(&s, Rows::Range(1, 4), None).text(&|| false, &|| found.set(found.get() + 1)).unwrap();
+        assert_eq!(found.get(), 1);
+    }
+
+    #[test]
+    fn clipboard_text_stops_when_cancelled() {
+        let (_dir, _eng, s) = source(10_000);
+        // Cancelled after the first block (4096 lines) was read.
+        let blocks = std::cell::Cell::new(0);
+        let cancelled = || {
+            blocks.set(blocks.get() + 1);
+            blocks.get() > 1
+        };
+        let err = job(&s, Rows::Range(0, 10_000), None).text(&cancelled, &|| ()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(blocks.get(), 2);
     }
 
     #[test]

@@ -6,6 +6,11 @@ Security:
 
 - Updated the RSA library used for SSH connections to address CVE-2023-49092.
 
+New:
+
+- Copy on select (Settings › Behavior, off by default): text selected with the mouse goes to the
+  clipboard when you release the button, without Ctrl+C. Ctrl+A (select all) still needs Ctrl+C.
+
 ## 0.7.1 (2026-12-01)
 
 Fixes:

@@ -108,6 +108,9 @@ pub struct Settings {
 
     // Behavior
     pub follow_on_open: bool,
+    /// Copy text to the clipboard as soon as it is selected with the mouse
+    /// (no Ctrl+C needed).
+    pub copy_on_select: bool,
     pub confirm_close_remote: bool,
     /// Keep the main window above other apps (title bar pin).
     pub always_on_top: bool,
@@ -164,6 +167,7 @@ impl Default for Settings {
             strip_ansi: true,
             stream_buffer_mb: 256,
             follow_on_open: true,
+            copy_on_select: false,
             confirm_close_remote: true,
             always_on_top: false,
             efficiency_when_minimized: true,
@@ -269,6 +273,7 @@ mod tests {
         assert_eq!(s.theme, "dark");
         assert_eq!(s.font_family, "Cascadia Mono");
         assert_eq!(s.ui_scale_percent, 100);
+        assert!(!s.copy_on_select);
         let mut s = s;
         s.sanitize();
         assert_eq!(s.font_size, 48.0);

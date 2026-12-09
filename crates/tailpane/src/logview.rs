@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -19,16 +19,24 @@ use tail_app::SessionId;
 use tail_core::{FilterSpec, LineFilter, LogSource, MatchOptions, Matcher, Shortener, Snapshot};
 
 use crate::actions::*;
+use crate::clipboard::{self, ClipboardText};
 use crate::highlight::{self, SegStyle};
 use crate::live::{SharedSearch, UiConfig};
 use crate::save_lines::{self, Rows, SaveJob};
-use crate::selection::{Pos, Selection, copy_text, word_at};
+use crate::selection::{Pos, Selection, word_at};
 use crate::theme::slot_color;
 
 /// Longest part of a line that is laid out (the rest is cut with "…").
 const DISPLAY_CAP: usize = 4096;
 /// Most lines copied in one go.
 const COPY_CAP: u64 = 200_000;
+/// Numbers the copies of all panes and windows, in the order they were asked for.
+static COPY_NEXT: AtomicU64 = AtomicU64::new(0);
+/// The newest copy that has something for the clipboard: an older one still
+/// being read in the background stops, and never replaces it.
+static COPY_LATEST: AtomicU64 = AtomicU64::new(0);
+/// The clipboard sequence number the last copy left when it put its text there.
+static COPY_WRITTEN: AtomicU32 = AtomicU32::new(0);
 
 pub struct ThumbDrag(EntityId);
 pub struct HThumbDrag(EntityId);
@@ -135,6 +143,9 @@ pub struct LogView {
     /// Filter matches removed by stream drops, as last applied to `top`.
     last_removed: u64,
     selecting: bool,
+    /// A mouse press changed the selection; its release copies it when
+    /// "Copy on select" is on.
+    mouse_selected: bool,
     /// The filter stays in effect but its bar is not drawn (compact PiP).
     filter_bar_hidden: bool,
     find: Option<FindBar>,
@@ -197,6 +208,7 @@ impl LogView {
             reported_bars: (false, false),
             last_removed: 0,
             selecting: false,
+            mouse_selected: false,
             filter_bar_hidden: false,
             find: None,
             filter: None,
@@ -815,37 +827,83 @@ impl LogView {
     }
 
     fn on_copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(sel) = self.sel.filter(|s| !s.is_empty()) else {
+        if !self.copy_selection(false, cx) {
             cx.propagate();
-            return;
+        }
+    }
+
+    /// Puts the selection on the clipboard, as shown (shortened; text
+    /// selections with tabs as spaces), at most `COPY_CAP` lines. The lines
+    /// are read on a background thread (a few lines can be megabytes, and a
+    /// filtered selection many separate reads) so the window stays responsive.
+    /// The text is not put on the clipboard if anything else was copied
+    /// meanwhile. `auto` (copy on select): a selection with no text leaves the
+    /// clipboard alone. `false` when nothing is selected.
+    fn copy_selection(&mut self, auto: bool, cx: &mut Context<Self>) -> bool {
+        let Some(job) = self.save_job(true, COPY_CAP, cx) else {
+            return false;
         };
-        let (lo, hi) = sel.line_range();
-        // Lines in the range that are shown (all of them unless filtered).
-        let lines: Vec<u64> = if self.is_filtered() {
-            let (a, b) = (self.row_of_line(lo), self.row_of_line(hi));
-            self.lines_for_rows(a, ((b - a + 1).min(COPY_CAP)) as usize).into_iter().filter(|l| *l >= lo && *l <= hi).collect()
-        } else {
-            (lo..=hi.min(lo + COPY_CAP - 1)).collect()
+        // A newer copy from any pane cancels an older one still being read,
+        // once it is known to have something for the clipboard: right away for
+        // Ctrl+C, at its first text for copy on select (a blank selection
+        // must not cancel a copy it will not replace).
+        let number = COPY_NEXT.fetch_add(1, Ordering::Relaxed) + 1;
+        let claim = move || {
+            COPY_LATEST.fetch_max(number, Ordering::Relaxed);
         };
-        let text = match sel {
-            // Whole lines keep their text as shown (tabs included).
-            Selection::Lines { .. } => match (lines.first(), self.is_filtered()) {
-                (Some(&first), false) => self.shown_lines(first, lines.len(), cx).iter().map(|s| s.as_ref()).collect::<Vec<_>>().join("\r\n"),
-                _ => lines.iter().filter_map(|l| self.shown_lines(*l, 1, cx).pop()).map(|s| s.to_string()).collect::<Vec<_>>().join("\r\n"),
-            },
-            // Text selections use the displayed columns (tabs expanded).
-            Selection::Text { .. } => {
-                let tab = cx.global::<UiConfig>().settings.tab_width as usize;
-                let shown: Vec<(u64, String)> = lines.iter().filter_map(|l| self.shown_lines(*l, 1, cx).pop().map(|t| (*l, highlight::expand(&t, tab).into_owned()))).collect();
-                copy_text(&sel, shown.iter().map(|(n, t)| (*n, t.as_str())))
-            }
+        let superseded = move || COPY_LATEST.load(Ordering::Relaxed) > number;
+        if !auto {
+            claim();
+        }
+        let clipboard_at_start = clipboard::sequence();
+        let rect = matches!(job.cut, Some((Selection::Text { rect: true, .. }, _)));
+        let keep = move |text: &str| {
+            // Empty, or a rectangle entirely past the line ends (only line
+            // breaks). Line breaks of whole lines or across a text range are
+            // real content.
+            !auto || !(text.is_empty() || (rect && text.bytes().all(|b| b == b'\r' || b == b'\n')))
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        // Not tied to this view: the copy completes even if the pane closes.
+        cx.spawn(async move |_, cx| {
+            let text = cx
+                .background_executor()
+                .spawn(async move {
+                    let text = job.text(&superseded, &claim).ok().filter(|text| keep(text))?;
+                    claim();
+                    ClipboardText::new(&text)
+                })
+                .await;
+            let _ = cx.update(|_| {
+                // Anything else put on the clipboard meanwhile (Copy path,
+                // another app) wins; an older copy of ours does not. Checked
+                // and written while holding the clipboard, so no other app
+                // can copy in between.
+                let unchanged = |now: u32| now == clipboard_at_start || now == COPY_WRITTEN.load(Ordering::Relaxed);
+                if let Some(text) = text
+                    && !superseded()
+                    && let Some(written) = text.write_if(unchanged)
+                {
+                    COPY_WRITTEN.store(written, Ordering::Relaxed);
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// The left button was released, in or outside the view: ends a mouse
+    /// selection and, with "Copy on select" on, copies it.
+    fn end_mouse_selection(&mut self, cx: &mut Context<Self>) {
+        self.selecting = false;
+        if std::mem::take(&mut self.mouse_selected) && cx.global::<UiConfig>().settings.copy_on_select {
+            self.copy_selection(true, cx);
+        }
     }
 
     /// The lines "Save selection to file…" (`selection`) or "Save shown lines
-    /// to file…" would write now. `None` without a selection.
-    fn save_job(&self, selection: bool, cx: &App) -> Option<SaveJob> {
+    /// to file…" would write now, at most `max` of the selection. `None`
+    /// without a selection.
+    fn save_job(&self, selection: bool, max: u64, cx: &App) -> Option<SaveJob> {
         let snap = self.source.snapshot();
         let filter = self.filter.as_ref().and_then(|f| f.filter.as_ref());
         let (rows, cut) = if selection {
@@ -854,9 +912,9 @@ impl LogView {
             let rows = match filter {
                 Some(f) => {
                     let (a, b) = (f.row_for_line(lo), f.row_for_line(hi + 1));
-                    Rows::List(f.rows(a, b.saturating_sub(a)))
+                    Rows::List(f.rows(a, b.saturating_sub(a).min(usize::try_from(max).unwrap_or(usize::MAX))))
                 }
-                None => Rows::Range(lo, (hi + 1).min(snap.line_count)),
+                None => Rows::Range(lo, (hi + 1).min(snap.line_count).min(lo.saturating_add(max))),
             };
             let cut = matches!(sel, Selection::Text { .. }).then(|| (sel, cx.global::<UiConfig>().settings.tab_width as usize));
             (rows, cut)
@@ -872,7 +930,7 @@ impl LogView {
 
     /// Asks for a file and writes the selection or all shown lines to it.
     fn save_lines(&mut self, selection: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(job) = self.save_job(selection, cx).filter(|j| !j.is_empty()) else {
+        let Some(job) = self.save_job(selection, u64::MAX, cx).filter(|j| !j.is_empty()) else {
             window.push_notification(Notification::info(if selection { "Nothing is selected" } else { "There are no lines to save" }), cx);
             return;
         };
@@ -909,6 +967,9 @@ impl LogView {
         let first = self.lines_for_rows(0, 1)[0];
         let last = self.lines_for_rows(rows - 1, 1)[0];
         self.sel = Some(Selection::Lines { anchor: first, head: last });
+        // Select all is never copied on select, even with the button held.
+        self.mouse_selected = false;
+        self.selecting = false;
         cx.notify();
     }
 
@@ -1075,6 +1136,7 @@ impl LogView {
             _ => Selection::Text { anchor: pos, head: pos, rect },
         });
         self.selecting = ev.click_count < 2 || gutter;
+        self.mouse_selected = true;
         cx.notify();
     }
 
@@ -1101,8 +1163,8 @@ impl LogView {
         }
     }
 
-    fn mouse_up_text(&mut self) {
-        self.selecting = false;
+    fn mouse_up_text(&mut self, cx: &mut Context<Self>) {
+        self.end_mouse_selection(cx);
         if self.sel.is_some_and(|s| s.is_empty()) {
             self.sel = None; // a plain click clears the selection
         }
@@ -1304,6 +1366,7 @@ impl Render for LogView {
                                 };
                                 this.sel = Some(Selection::Lines { anchor, head: n });
                                 this.selecting = true;
+                                this.mouse_selected = true;
                                 cx.notify();
                             }),
                         )
@@ -1606,13 +1669,13 @@ impl Render for LogView {
                 d.on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.mouse_down_text(ev, window, cx)))
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.mouse_move_text(ev, cx)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                        this.mouse_up_text();
+                        this.mouse_up_text(cx);
                         cx.notify();
                     }))
                     .cursor_text()
             })
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_mouse_selection(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_mouse_selection(cx)))
             .context_menu({
                 let focus = self.focus.clone();
                 let me = cx.entity().downgrade();
