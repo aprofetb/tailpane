@@ -57,13 +57,6 @@ impl UiConfig {
         let mono_family = pick_font(&settings.font_family, cx);
         UiConfig { settings, rules: Arc::new(rules), rule_errors, shorten: Arc::new(shorten), shorten_errors, mono_family }
     }
-    pub fn row_height(&self) -> f32 {
-        (self.settings.font_size * self.settings.line_height).round().max(8.0)
-    }
-    /// Approximate advance of one monospace character.
-    pub fn char_width(&self) -> f32 {
-        self.settings.font_size * 0.6
-    }
 }
 
 /// GPUI panics on a font family that is not installed, so check first.
@@ -77,10 +70,12 @@ pub fn pick_font(wanted: &str, cx: &App) -> SharedString {
     names.first().cloned().unwrap_or_else(|| "Courier New".into()).into()
 }
 
+/// What fills a source that is not read from a file. Only held: dropping it
+/// stops the command or closes the connection.
 pub enum Feed {
     None,
-    Process(ProcessFeed),
-    Ssh(SshFeed),
+    Process(#[expect(dead_code)] ProcessFeed),
+    Ssh(#[expect(dead_code)] SshFeed),
 }
 
 /// Coalesces wake-ups from background threads into at most one pending message.

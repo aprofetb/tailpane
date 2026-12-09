@@ -78,7 +78,7 @@ pub fn open(pp: PipPane, title: SharedString, color: Option<String>, source: Arc
 impl PipView {
     #[allow(clippy::too_many_arguments)]
     fn new(pp: PipPane, title: SharedString, color: Option<String>, source: Arc<LogSource>, app: WeakEntity<TailApp>, main: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let view = cx.new(|cx| LogView::new(pp.session.clone(), source, pp.view.follow, pp.view.wrap, pp.view.zoom, cx).with_original(pp.view.original_lines));
+        let view = cx.new(|cx| LogView::new(source, pp.view.follow, pp.view.wrap, pp.view.zoom, cx).with_original(pp.view.original_lines));
         if let Some(f) = &pp.view.filter {
             view.update(cx, |v, cx| {
                 v.restore_filter(f, window, cx);

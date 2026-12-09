@@ -15,7 +15,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tail_app::SessionId;
 use tail_core::{FilterSpec, LineFilter, LogSource, MatchOptions, Matcher, Shortener, Snapshot};
 
 use crate::actions::*;
@@ -106,7 +105,6 @@ pub const ZOOM_MAX: f32 = 3.0;
 impl EventEmitter<LogViewEvent> for LogView {}
 
 pub struct LogView {
-    pub session: SessionId,
     pub source: Arc<LogSource>,
     focus: FocusHandle,
     /// First visible row (rows = all lines, filtered lines, or lines after "clear").
@@ -181,10 +179,9 @@ impl Focusable for LogView {
 }
 
 impl LogView {
-    pub fn new(session: SessionId, source: Arc<LogSource>, follow: bool, wrap_override: Option<bool>, zoom: f32, cx: &mut Context<Self>) -> Self {
+    pub fn new(source: Arc<LogSource>, follow: bool, wrap_override: Option<bool>, zoom: f32, cx: &mut Context<Self>) -> Self {
         let snap = source.snapshot();
         LogView {
-            session,
             source,
             focus: cx.focus_handle(),
             top: 0,
@@ -979,11 +976,6 @@ impl LogView {
         self.top = 0;
         self.sel = None;
         self.follow = true;
-        cx.notify();
-    }
-
-    pub fn unclear_view(&mut self, cx: &mut Context<Self>) {
-        self.clear_from = None;
         cx.notify();
     }
 
