@@ -65,26 +65,30 @@ pub struct SegStyle {
     pub bold: bool,
 }
 
-/// Byte-range segments with a style, sorted and non-overlapping.
+/// Rules and find match against the full display line, even when only `prefix` of it is laid
+/// out, so the pane edge never changes what matches. Returned byte ranges are clamped to the
+/// prefix, sorted and non-overlapping.
 /// The first matching rule wins for overlapping text; find hits are layered on top.
-pub fn segments(line: &str, rules: &[CompiledRule], find: Option<&Matcher>, current: bool) -> (Option<Slot>, Vec<(usize, usize, SegStyle)>) {
+pub fn segments(full_line: &str, prefix: &str, rules: &[CompiledRule], find: Option<&Matcher>, current: bool) -> (Option<Slot>, Vec<(usize, usize, SegStyle)>) {
+    debug_assert!(full_line.starts_with(prefix));
+    let visible = prefix.len();
     let mut line_slot = None;
     // Per-byte style would be simplest but wasteful; collect spans and sweep.
     let mut spans: Vec<(usize, usize, u8, Slot)> = Vec::new(); // (start, end, priority, slot)
     for (prio, r) in rules.iter().enumerate() {
         if r.whole_line {
-            if line_slot.is_none() && r.matcher.is_match(line) {
+            if line_slot.is_none() && r.matcher.is_match(full_line) {
                 line_slot = Some(r.slot);
             }
             continue;
         }
-        for (s, e) in r.matcher.find_ranges(line).take(64) {
-            spans.push((s, e, prio as u8, r.slot));
+        for (s, e) in r.matcher.find_ranges(full_line, visible).take(64) {
+            spans.push((s, e.min(visible), prio as u8, r.slot));
         }
     }
     let mut finds: Vec<(usize, usize)> = Vec::new();
     if let Some(f) = find {
-        finds.extend(f.find_ranges(line).take(256));
+        finds.extend(f.find_ranges(full_line, visible).take(256).map(|(s, e)| (s, e.min(visible))));
     }
     if spans.is_empty() && finds.is_empty() {
         return (line_slot, Vec::new());
@@ -181,7 +185,8 @@ mod tests {
         let (rules, errs) = compile(&[rule("ERROR", "error"), rule("ERR", "warning"), rule("[", "muted")]);
         assert_eq!(errs.len(), 1, "invalid regex reported");
         let find = Matcher::new("ROR x", MatchOptions::default()).unwrap();
-        let (ls, segs) = segments("an ERROR x", &rules, Some(&find), false);
+        let line = "an ERROR x";
+        let (ls, segs) = segments(line, line, &rules, Some(&find), false);
         assert_eq!(ls, None);
         // "ER" (3..5) error, "ROR" (5..8) error+find, " x" (8..10) find only.
         assert_eq!(segs, vec![
@@ -196,9 +201,54 @@ mod tests {
         let mut r = rule("WARN", "#112233");
         r.whole_line = true;
         let (rules, _) = compile(&[r]);
-        let (ls, segs) = segments("x WARN y", &rules, None, false);
+        let line = "x WARN y";
+        let (ls, segs) = segments(line, line, &rules, None, false);
         assert_eq!(ls, Some(Slot::Rgb(0x112233)));
         assert!(segs.is_empty());
+    }
+
+    #[test]
+    fn whole_line_color_is_independent_of_horizontal_scroll() {
+        let mut r = rule(r"status=5\d{2}$", "error");
+        r.whole_line = true;
+        let (rules, _) = compile(&[r, rule("status", "info")]);
+        let line = expand("café\tstatus=503", 8);
+        for cols in [4, 12, 15, 18] {
+            let prefix = clip_chars(&line, cols);
+            let (color, spans) = segments(&line, prefix, &rules, None, false);
+            assert_eq!(color, Some(Slot::Error));
+            assert!(spans.iter().all(|&(_, end, _)| end <= prefix.len()));
+        }
+        // The pane edge is not the end of the line for a $ anchor.
+        let longer = format!("{line} retrying");
+        assert_eq!(segments(&longer, &line, &rules, None, false).0, None);
+    }
+
+    #[test]
+    fn matches_cut_by_the_pane_edge() {
+        let (rules, _) = compile(&[rule("ERROR", "error"), rule(r"\w+$", "info")]);
+        let find = Matcher::new("RROR x", MatchOptions::default()).unwrap();
+        let line = "an ERROR x tail";
+        // The edge falls inside "ERROR": the visible part is still colored, and the
+        // edge is not the end of the line for the $ rule.
+        let (_, segs) = segments(line, &line[..6], &rules, Some(&find), false);
+        assert_eq!(segs, vec![
+            (3, 4, SegStyle { fg: Some(Slot::Error), find: false, find_current: false, bold: false }),
+            (4, 6, SegStyle { fg: Some(Slot::Error), find: true, find_current: false, bold: false }),
+        ]);
+        // Matches that start past the edge are dropped.
+        assert!(segments(line, &line[..3], &rules, Some(&find), false).1.is_empty());
+        // The $ rule alone, so no other rule can cover a wrong match at the edge.
+        let (anchored, _) = compile(&[rule(r"\w+$", "info")]);
+        assert!(segments(line, &line[..6], &anchored, None, false).1.is_empty());
+        assert_eq!(segments(line, &line[..13], &anchored, None, false).1, vec![
+            (11, 13, SegStyle { fg: Some(Slot::Info), find: false, find_current: false, bold: false }),
+        ]);
+        // A pattern that can match nothing still yields only its real matches.
+        let (digits, _) = compile(&[rule(r"\d*", "info")]);
+        assert_eq!(segments("ab 12 cd 34", "ab 12 c", &digits, None, false).1, vec![
+            (3, 5, SegStyle { fg: Some(Slot::Info), find: false, find_current: false, bold: false }),
+        ]);
     }
 
     #[test]

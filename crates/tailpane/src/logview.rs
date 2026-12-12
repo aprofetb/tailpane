@@ -1303,7 +1303,7 @@ impl Render for LogView {
                 let shown = highlight::expand(highlight::clip(text, DISPLAY_CAP), tab_width).into_owned();
                 let cut = text.len() > DISPLAY_CAP;
                 let is_cur = no.is_some() && *no == find_cur;
-                let (line_slot, segs) = highlight::segments(&shown, &rules, find_m.as_ref(), is_cur);
+                let (line_slot, segs) = highlight::segments(&shown, &shown, &rules, find_m.as_ref(), is_cur);
                 let mut hl: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::with_capacity(segs.len());
                 for (a, b, st) in segs {
                     hl.push((a..b, seg_style(st, find_bg, find_cur_bg, cx)));
@@ -1398,14 +1398,11 @@ impl Render for LogView {
                 let shown = highlight::expand(highlight::clip(text, DISPLAY_CAP), tab_width);
                 let full_cols = shown.chars().count();
                 max_cols = max_cols.max(full_cols);
-                // Lay out only the columns that can be on screen.
-                let shown: std::borrow::Cow<'_, str> = match shown {
-                    std::borrow::Cow::Borrowed(t) => std::borrow::Cow::Borrowed(highlight::clip_chars(t, visible_cols)),
-                    std::borrow::Cow::Owned(t) => std::borrow::Cow::Owned(highlight::clip_chars(&t, visible_cols).to_string()),
-                };
+                // Limit layout to the visible prefix, but match rules and find on the whole line.
+                let prefix = highlight::clip_chars(&shown, visible_cols);
                 let is_cur = no.is_some() && *no == find_cur;
-                let (line_slot, segs) = highlight::segments(&shown, &rules, find_m.as_ref(), is_cur);
-                content.push_str(&shown);
+                let (line_slot, segs) = highlight::segments(&shown, prefix, &rules, find_m.as_ref(), is_cur);
+                content.push_str(prefix);
                 if text.len() > DISPLAY_CAP {
                     content.push_str(" …");
                 }

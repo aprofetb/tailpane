@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Fixes:
+
+- "Color whole line" now highlights a line even when the matching text is offscreen to the right.
+- Highlight rules and Find now color a match that is cut off by the right edge of the pane, and a
+  rule ending in `$` no longer treats the pane edge as the end of the line.
+
 ## 0.8.0 (2026-12-09)
 
 Security:

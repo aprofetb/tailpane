@@ -44,9 +44,11 @@ impl Matcher {
         self.text.is_match(s)
     }
 
-    /// Byte ranges of matches in `s` (for highlighting).
-    pub fn find_ranges<'a>(&'a self, s: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
-        self.text.find_iter(s).filter(|m| m.start() < m.end()).map(|m| (m.start(), m.end()))
+    /// Byte ranges of the non-empty matches in `s` that start before byte `before` (for
+    /// highlighting). A match may end past `before`. The cutoff comes ahead of the empty-match
+    /// filter so a pattern that matches the empty string does not walk the rest of a long line.
+    pub fn find_ranges<'a>(&'a self, s: &'a str, before: usize) -> impl Iterator<Item = (usize, usize)> + 'a {
+        self.text.find_iter(s).take_while(move |m| m.start() < before).filter(|m| m.start() < m.end()).map(|m| (m.start(), m.end()))
     }
 
     pub fn is_match_raw(&self, enc: TextEncoding, raw: &[u8]) -> bool {
